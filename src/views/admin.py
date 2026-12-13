@@ -11,6 +11,7 @@ from src.repository import (
     list_all_compatibility_rules, list_system_datasets, save_model_configuration,
     save_system_dataset_version, set_account_active, set_account_role,
     list_admin_businesses, list_business_members, list_business_requests,
+    list_business_recovery_requests, resolve_business_recovery_request,
     resolve_business_request, system_overview, update_system_version_lifecycle,
 )
 from src.state import ROLE_ADMIN, activate, activate_inventory, active_inventory, active_name, active_sales, current_role, signed_in_user, sign_out
@@ -307,6 +308,41 @@ with businesses_tab:
                 st.rerun()
     elif not requests:
         st.caption("No deletion or ownership transfer requests have been submitted.")
+
+    st.subheader("Business recovery requests", anchor=False)
+    st.caption("Owners may ask for restoration during the 30-day recovery window. Approval restores the saved business and member access.")
+    recovery_requests = list_business_recovery_requests(actor)
+    pending_recoveries = [row for row in recovery_requests if row["status"] == "Pending"]
+    if recovery_requests:
+        st.dataframe(pd.DataFrame(recovery_requests)[["id", "business_name", "owner_email", "request_note", "status", "created_at", "deleted_at", "purge_at", "days_remaining", "reviewed_by", "reviewed_at", "review_note"]], width="stretch", hide_index=True)
+    else:
+        st.caption("No business recovery requests have been submitted.")
+    if pending_recoveries:
+        recovery_id = st.selectbox("Recovery request to review", [row["id"] for row in pending_recoveries], format_func=lambda value: next(f"{row['business_name']} · {row['owner_email']} · {row['days_remaining']} day(s) left" for row in pending_recoveries if row["id"] == value), key="admin_business_recovery_request")
+        recovery = next(row for row in pending_recoveries if row["id"] == recovery_id)
+        st.info(f"Owner's reason: {recovery['request_note']}\n\nDeleted: {recovery['deleted_at']}\n\nPermanent removal deadline: {recovery['purge_at']}")
+        recovery_note = st.text_input("Admin review note", key=f"admin_recovery_note_{recovery_id}")
+        approve_recovery_confirm = st.checkbox("Are you sure you want to restore this business and its saved data?", key=f"admin_recovery_approve_confirm_{recovery_id}")
+        reject_recovery_confirm = st.checkbox("Are you sure you want to reject this recovery request?", key=f"admin_recovery_reject_confirm_{recovery_id}")
+        approve_col, reject_col = st.columns(2)
+        with approve_col:
+            if st.button("Approve and restore", type="primary", disabled=not approve_recovery_confirm, key=f"admin_recovery_approve_{recovery_id}"):
+                try:
+                    with st.spinner("Restoring business and access…"):
+                        resolve_business_recovery_request(actor, recovery_id, True, recovery_note)
+                    finish_action("Business restored. Its owner and members can access it again.")
+                    st.rerun()
+                except ValueError as error:
+                    st.error(str(error))
+        with reject_col:
+            if st.button("Reject request", disabled=not reject_recovery_confirm, key=f"admin_recovery_reject_{recovery_id}"):
+                try:
+                    with st.spinner("Recording the Admin decision…"):
+                        resolve_business_recovery_request(actor, recovery_id, False, recovery_note)
+                    finish_action("Business recovery request rejected.")
+                    st.rerun()
+                except ValueError as error:
+                    st.error(str(error))
 
 with config_tab:
     st.subheader("Cleaning and model configuration", anchor=False)

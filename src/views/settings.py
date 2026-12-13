@@ -1,13 +1,13 @@
 import streamlit as st
 
-from src.repository import account_profile, change_password, delete_dataset_version, list_dataset_versions, update_account_picture, update_display_name
+from src.repository import account_profile, change_password, delete_dataset_version, list_dataset_versions, list_recoverable_businesses, request_business_recovery, update_account_picture, update_display_name
 from src.state import ROLE_USER, active_name, current_business_id, current_business_permissions, current_role, display_name, signed_in_user
 from src.ui import confirmation_key, finish_action, page_header, reset_confirmation
 
 page_header("Account Settings", "Manage your profile, password, and uploaded data.")
 email = signed_in_user()
 
-profile_tab, security_tab, data_tab = st.tabs(["Profile", "Security", "Uploaded data"])
+profile_tab, security_tab, data_tab, recovery_tab = st.tabs(["Profile", "Security", "Uploaded data", "Business recovery"])
 with profile_tab:
     profile = account_profile(email)
     if profile.get("picture_path"):
@@ -111,3 +111,42 @@ with data_tab:
             st.rerun()
         elif not permissions.get("modify"):
             st.caption("You need modify permission in this business to delete its dataset versions.")
+
+with recovery_tab:
+    st.subheader("Deleted businesses", anchor=False)
+    st.caption("Deleted businesses can be restored by Admin for 30 days. After the deadline, their uploaded files and business data are permanently removed.")
+    deleted_businesses = list_recoverable_businesses(email)
+    if not deleted_businesses:
+        st.info("You have no businesses waiting within the recovery period.")
+    for business in deleted_businesses:
+        with st.container(border=True):
+            st.markdown(f"### {business['name']}")
+            st.write(f"Deleted: {business['deleted_at']}")
+            st.write(f"Permanently deleted: {business['purge_at']}")
+            st.warning(f"{business['days_remaining']} day(s) remaining to request recovery.")
+            if business.get("request_status") == "Pending":
+                st.info(f"Recovery request submitted {business.get('request_created_at') or ''}. Waiting for Admin review.")
+                if business.get("request_note"):
+                    st.caption(f"Your reason: {business['request_note']}")
+            else:
+                if business.get("request_status") == "Rejected":
+                    st.warning("Your previous recovery request was rejected. You may submit another request before the deadline.")
+                if business.get("request_status") == "Expired":
+                    st.warning("The previous request expired. You may submit another request while time remains.")
+                request_action = f"business_recovery_{business['id']}"
+                with st.form(f"business_recovery_form_{business['id']}"):
+                    reason = st.text_area("Why should Admin restore this business?", max_chars=1000, key=f"business_recovery_reason_{business['id']}")
+                    confirm_recovery = st.checkbox("Are you sure you want to send this recovery request to Admin?", key=confirmation_key(request_action))
+                    submit_recovery = st.form_submit_button("Request business recovery", type="primary")
+                if submit_recovery:
+                    if not confirm_recovery:
+                        st.warning("Confirm your recovery request, then submit again.")
+                    else:
+                        try:
+                            with st.spinner("Sending recovery request to Admin…"):
+                                request_business_recovery(email, business["id"], reason)
+                            reset_confirmation(request_action)
+                            finish_action("Business recovery request sent to Admin.")
+                            st.rerun()
+                        except ValueError as error:
+                            st.error(str(error))

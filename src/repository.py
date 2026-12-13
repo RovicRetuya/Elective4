@@ -8,7 +8,7 @@ import re
 import secrets
 import shutil
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pandas as pd
@@ -94,6 +94,17 @@ def _connect():
             reviewed_at TEXT,
             review_note TEXT NOT NULL DEFAULT ''
         );
+        CREATE TABLE IF NOT EXISTS business_recovery_requests (
+            id INTEGER PRIMARY KEY,
+            business_id INTEGER NOT NULL REFERENCES businesses(id),
+            requested_by TEXT NOT NULL,
+            request_note TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'Pending' CHECK(status IN ('Pending','Approved','Rejected','Expired')),
+            created_at TEXT NOT NULL,
+            reviewed_by TEXT,
+            reviewed_at TEXT,
+            review_note TEXT NOT NULL DEFAULT ''
+        );
         CREATE TABLE IF NOT EXISTS business_active_datasets (
             business_id INTEGER NOT NULL REFERENCES businesses(id),
             dataset_type TEXT NOT NULL CHECK(dataset_type IN ('SALES','INVENTORY')),
@@ -166,6 +177,10 @@ def _connect():
     business_columns = {row["name"] for row in connection.execute("PRAGMA table_info(businesses)")}
     if "picture_path" not in business_columns:
         connection.execute("ALTER TABLE businesses ADD COLUMN picture_path TEXT NOT NULL DEFAULT ''")
+    if "deleted_at" not in business_columns:
+        connection.execute("ALTER TABLE businesses ADD COLUMN deleted_at TEXT")
+    if "purge_at" not in business_columns:
+        connection.execute("ALTER TABLE businesses ADD COLUMN purge_at TEXT")
     system_columns = {row["name"] for row in connection.execute("PRAGMA table_info(system_datasets)")}
     if "user_guide" not in system_columns:
         connection.execute("ALTER TABLE system_datasets ADD COLUMN user_guide INTEGER NOT NULL DEFAULT 0")
@@ -251,7 +266,55 @@ def _connect():
             (synthetic_id, 1, synthetic_status, "synthetic_sample.csv", str(sample_path), str(sample_path), checksum, json.dumps({"source": "generated synthetic fixture", "input_rows": len(sample), "retained_rows": len(sample), "quality_score": 100}), "Built-in deterministic sample", now),
         )
         connection.execute("INSERT INTO system_dataset_lifecycle_history(dataset_id,version,state,actor,note,created_at) VALUES(?,?,?,?,?,?)", (synthetic_id, 1, synthetic_status, "system", "Built-in test fixture", now))
+    _purge_expired_businesses(connection)
     return connection
+
+
+def _purge_expired_businesses(connection) -> None:
+    """Permanently remove a deleted business and its private files after 30 days."""
+    now = datetime.now(timezone.utc).isoformat()
+    expired = connection.execute(
+        "SELECT id,picture_path FROM businesses WHERE status='DELETED' AND purge_at IS NOT NULL AND purge_at<=?",
+        (now,),
+    ).fetchall()
+    if not expired:
+        return
+    safe_root = STORAGE.resolve()
+    folders: set[Path] = set()
+    pictures: list[str] = []
+    for business in expired:
+        business_id = business["id"]
+        paths = connection.execute(
+            "SELECT v.source_path,v.cleaned_path FROM datasets d JOIN dataset_versions v ON v.dataset_id=d.id WHERE d.business_id=?",
+            (business_id,),
+        ).fetchall()
+        for row in paths:
+            for key in ("source_path", "cleaned_path"):
+                path = Path(row[key]).resolve()
+                folder = path.parent
+                if safe_root in folder.parents:
+                    folders.add(folder)
+        if business["picture_path"]:
+            pictures.append(business["picture_path"])
+        connection.execute("DELETE FROM business_active_datasets WHERE business_id=?", (business_id,))
+        connection.execute("DELETE FROM compatibility_rules WHERE business_id=?", (business_id,))
+        connection.execute("DELETE FROM dataset_versions WHERE dataset_id IN (SELECT id FROM datasets WHERE business_id=?)", (business_id,))
+        connection.execute("DELETE FROM datasets WHERE business_id=?", (business_id,))
+        connection.execute(
+            "UPDATE business_recovery_requests SET status='Expired',reviewed_at=?,review_note='Recovery period expired; business data was permanently removed.' WHERE business_id=? AND status='Pending'",
+            (now, business_id),
+        )
+        connection.execute("UPDATE businesses SET picture_path='',purge_at=NULL WHERE id=?", (business_id,))
+        connection.execute(
+            "INSERT INTO activity_logs(actor,event,entity,metadata_json,created_at) VALUES(?,?,?,?,?)",
+            ("system", "business_permanently_purged", f"business:{business_id}", "{}", now),
+        )
+    connection.commit()
+    for folder in folders:
+        if folder.exists():
+            shutil.rmtree(folder)
+    for picture in pictures:
+        _remove_profile_picture(picture)
 
 
 def _hash_password(password: str) -> str:
@@ -424,29 +487,112 @@ def remove_business_member(actor: str, business_id: int, email: str) -> None:
 
 def delete_business(owner: str, business_id: int) -> None:
     owner = (owner or "").strip().casefold()
-    folders: list[Path] = []
-    picture_path = ""
     with _connect() as connection:
-        business = connection.execute("SELECT owner_email,status,picture_path FROM businesses WHERE id=?", (int(business_id),)).fetchone()
+        business = connection.execute("SELECT owner_email,status FROM businesses WHERE id=?", (int(business_id),)).fetchone()
         if not business or business["owner_email"] != owner or business["status"] != "ACTIVE":
             raise ValueError("Only the active business owner can delete this business.")
-        rows = connection.execute("SELECT v.source_path,v.cleaned_path FROM datasets d JOIN dataset_versions v ON v.dataset_id=d.id WHERE d.business_id=?", (int(business_id),)).fetchall()
-        folders = [Path(row["source_path"]).resolve().parent for row in rows] + [Path(row["cleaned_path"]).resolve().parent for row in rows]
-        picture_path = business["picture_path"]
-        connection.execute("DELETE FROM business_active_datasets WHERE business_id=?", (int(business_id),))
-        connection.execute("DELETE FROM compatibility_rules WHERE business_id=?", (int(business_id),))
-        connection.execute("DELETE FROM dataset_versions WHERE dataset_id IN (SELECT id FROM datasets WHERE business_id=?)", (int(business_id),))
-        connection.execute("DELETE FROM datasets WHERE business_id=?", (int(business_id),))
-        connection.execute("UPDATE business_memberships SET active=0 WHERE business_id=?", (int(business_id),))
-        connection.execute("UPDATE business_requests SET status='Rejected',reviewed_by=?,reviewed_at=?,review_note='Business deleted by its owner.' WHERE business_id=? AND status='Pending'", (owner, datetime.now(timezone.utc).isoformat(), int(business_id)))
-        connection.execute("UPDATE businesses SET status='DELETED' WHERE id=?", (int(business_id),))
-    safe_root = STORAGE.resolve()
-    for folder in set(folders):
-        if safe_root in folder.parents and folder.exists():
-            shutil.rmtree(folder)
-    if picture_path:
-        _remove_profile_picture(picture_path)
+        now = datetime.now(timezone.utc)
+        deleted_at = now.isoformat()
+        purge_at = (now + timedelta(days=30)).isoformat()
+        connection.execute("UPDATE business_requests SET status='Rejected',reviewed_by=?,reviewed_at=?,review_note='Business deleted by its owner.' WHERE business_id=? AND status='Pending'", (owner, deleted_at, int(business_id)))
+        connection.execute("UPDATE businesses SET status='DELETED',deleted_at=?,purge_at=? WHERE id=?", (deleted_at, purge_at, int(business_id)))
     log_activity(owner, "business_deleted", f"business:{business_id}")
+
+
+def list_recoverable_businesses(owner: str) -> list[dict]:
+    owner = (owner or "").strip().casefold()
+    now = datetime.now(timezone.utc)
+    with _connect() as connection:
+        rows = connection.execute(
+            "SELECT b.id,b.name,b.deleted_at,b.purge_at,"
+            "(SELECT r.status FROM business_recovery_requests r WHERE r.business_id=b.id ORDER BY r.created_at DESC,r.id DESC LIMIT 1) AS request_status,"
+            "(SELECT r.request_note FROM business_recovery_requests r WHERE r.business_id=b.id ORDER BY r.created_at DESC,r.id DESC LIMIT 1) AS request_note,"
+            "(SELECT r.created_at FROM business_recovery_requests r WHERE r.business_id=b.id ORDER BY r.created_at DESC,r.id DESC LIMIT 1) AS request_created_at "
+            "FROM businesses b WHERE b.owner_email=? AND b.status='DELETED' AND b.purge_at IS NOT NULL AND b.purge_at>? ORDER BY b.purge_at",
+            (owner, now.isoformat()),
+        ).fetchall()
+    result = []
+    for row in rows:
+        item = dict(row)
+        remaining = max(0, (datetime.fromisoformat(item["purge_at"]) - now).total_seconds())
+        item["days_remaining"] = max(1, int((remaining + 86399) // 86400))
+        result.append(item)
+    return result
+
+
+def request_business_recovery(owner: str, business_id: int, reason: str) -> None:
+    owner = (owner or "").strip().casefold()
+    reason = " ".join((reason or "").strip().split())
+    if len(reason) < 5 or len(reason) > 1000:
+        raise ValueError("Explain why you need the business restored (5 to 1,000 characters).")
+    now = datetime.now(timezone.utc).isoformat()
+    with _connect() as connection:
+        account = connection.execute("SELECT role,active FROM accounts WHERE email=?", (owner,)).fetchone()
+        business = connection.execute("SELECT owner_email,status,purge_at FROM businesses WHERE id=?", (int(business_id),)).fetchone()
+        if not account or not account["active"] or account["role"] != "User":
+            raise ValueError("An active owner account is required to request business recovery.")
+        if not business or business["owner_email"] != owner or business["status"] != "DELETED" or not business["purge_at"] or business["purge_at"] <= now:
+            raise ValueError("This business is no longer eligible for recovery.")
+        if connection.execute("SELECT 1 FROM business_recovery_requests WHERE business_id=? AND status='Pending'", (int(business_id),)).fetchone():
+            raise ValueError("A recovery request is already waiting for Admin review.")
+        connection.execute("INSERT INTO business_recovery_requests(business_id,requested_by,request_note,created_at) VALUES(?,?,?,?)", (int(business_id), owner, reason, now))
+    log_activity(owner, "business_recovery_requested", f"business:{business_id}")
+
+
+def list_business_recovery_requests(actor: str) -> list[dict]:
+    actor = (actor or "").strip().casefold()
+    with _connect() as connection:
+        admin = connection.execute("SELECT role,active FROM accounts WHERE email=?", (actor,)).fetchone()
+        if not admin or admin["role"] != "Admin" or not admin["active"]:
+            raise ValueError("Administrator access is required.")
+        rows = connection.execute(
+            "SELECT r.id,r.business_id,b.name AS business_name,b.owner_email,r.requested_by,r.request_note,r.status,r.created_at,r.reviewed_by,r.reviewed_at,r.review_note,b.deleted_at,b.purge_at "
+            "FROM business_recovery_requests r JOIN businesses b ON b.id=r.business_id "
+            "ORDER BY CASE r.status WHEN 'Pending' THEN 0 ELSE 1 END,r.created_at DESC,r.id DESC"
+        ).fetchall()
+    result = []
+    now = datetime.now(timezone.utc)
+    for row in rows:
+        item = dict(row)
+        if item["purge_at"]:
+            remaining = max(0, (datetime.fromisoformat(item["purge_at"]) - now).total_seconds())
+            item["days_remaining"] = int((remaining + 86399) // 86400)
+        else:
+            item["days_remaining"] = 0
+        result.append(item)
+    return result
+
+
+def resolve_business_recovery_request(actor: str, request_id: int, approve: bool, note: str = "") -> None:
+    actor = (actor or "").strip().casefold()
+    now = datetime.now(timezone.utc)
+    now_text = now.isoformat()
+    failure_message = ""
+    with _connect() as connection:
+        admin = connection.execute("SELECT role,active FROM accounts WHERE email=?", (actor,)).fetchone()
+        request = connection.execute("SELECT * FROM business_recovery_requests WHERE id=? AND status='Pending'", (int(request_id),)).fetchone()
+        if not admin or admin["role"] != "Admin" or not admin["active"]:
+            raise ValueError("Administrator access is required.")
+        if not request:
+            raise ValueError("Pending recovery request not found.")
+        business = connection.execute("SELECT owner_email,status,purge_at FROM businesses WHERE id=?", (request["business_id"],)).fetchone()
+        if approve:
+            owner_account = connection.execute("SELECT role,active FROM accounts WHERE email=?", (request["requested_by"],)).fetchone()
+            if (not business or business["owner_email"] != request["requested_by"] or business["status"] != "DELETED"
+                    or not business["purge_at"] or business["purge_at"] <= now_text
+                    or not owner_account or not owner_account["active"] or owner_account["role"] != "User"):
+                connection.execute("UPDATE business_recovery_requests SET status='Expired',reviewed_by=?,reviewed_at=?,review_note='The business or owner is no longer eligible for recovery.' WHERE id=?", (actor, now_text, int(request_id)))
+                failure_message = "This business can no longer be restored because its recovery period expired or the owner account is inactive."
+            else:
+                connection.execute("UPDATE businesses SET status='ACTIVE',deleted_at=NULL,purge_at=NULL WHERE id=?", (request["business_id"],))
+                status = "Approved"
+        else:
+            status = "Rejected"
+        if not failure_message:
+            connection.execute("UPDATE business_recovery_requests SET status=?,reviewed_by=?,reviewed_at=?,review_note=? WHERE id=?", (status, actor, now_text, (note or "").strip(), int(request_id)))
+    if failure_message:
+        raise ValueError(failure_message)
+    log_activity(actor, "business_recovery_approved" if approve else "business_recovery_rejected", f"business:{request['business_id']}", {"request_id": request_id})
 
 
 def request_business_action(actor: str, business_id: int, request_type: str, target_email: str = "", reason: str = "") -> None:
@@ -470,7 +616,7 @@ def request_business_action(actor: str, business_id: int, request_type: str, tar
 def list_admin_businesses() -> list[dict]:
     with _connect() as connection:
         rows = connection.execute(
-            "SELECT b.id,b.name,b.owner_email,b.status,b.created_at, "
+            "SELECT b.id,b.name,b.owner_email,b.status,b.created_at,b.deleted_at,b.purge_at, "
             "(SELECT COUNT(*) FROM business_memberships m WHERE m.business_id=b.id AND m.active=1) AS member_count "
             "FROM businesses b ORDER BY b.created_at DESC,b.id DESC"
         ).fetchall()
@@ -489,7 +635,6 @@ def list_business_requests(requested_by: str | None = None) -> list[dict]:
 
 def resolve_business_request(actor: str, request_id: int, approve: bool, note: str = "") -> None:
     actor = (actor or "").strip().casefold()
-    folders = []
     now = datetime.now(timezone.utc).isoformat()
     with _connect() as connection:
         admin = connection.execute("SELECT role,active FROM accounts WHERE email=?", (actor,)).fetchone()
@@ -512,19 +657,11 @@ def resolve_business_request(actor: str, request_id: int, approve: bool, note: s
             connection.execute("UPDATE business_memberships SET permissions_json=? WHERE business_id=? AND email=?", (json.dumps({"view": True, "upload": False, "modify": False, "manage_members": False}), business_id, old_owner))
             connection.execute("UPDATE business_memberships SET permissions_json=? WHERE business_id=? AND email=?", (json.dumps(OWNER_PERMISSIONS), business_id, new_owner))
         elif approve and request["request_type"] == "DELETE":
-            rows = connection.execute("SELECT v.source_path,v.cleaned_path FROM datasets d JOIN dataset_versions v ON v.dataset_id=d.id WHERE d.business_id=?", (business_id,)).fetchall()
-            folders = [Path(row["source_path"]).resolve().parent for row in rows] + [Path(row["cleaned_path"]).resolve().parent for row in rows]
-            connection.execute("DELETE FROM business_active_datasets WHERE business_id=?", (business_id,))
-            connection.execute("DELETE FROM compatibility_rules WHERE business_id=?", (business_id,))
-            connection.execute("DELETE FROM dataset_versions WHERE dataset_id IN (SELECT id FROM datasets WHERE business_id=?)", (business_id,))
-            connection.execute("DELETE FROM datasets WHERE business_id=?", (business_id,))
-            connection.execute("UPDATE business_memberships SET active=0 WHERE business_id=?", (business_id,))
-            connection.execute("UPDATE businesses SET status='DELETED' WHERE id=?", (business_id,))
+            business = connection.execute("SELECT status FROM businesses WHERE id=?", (business_id,)).fetchone()
+            if business and business["status"] == "ACTIVE":
+                deleted_at = datetime.now(timezone.utc)
+                connection.execute("UPDATE businesses SET status='DELETED',deleted_at=?,purge_at=? WHERE id=?", (deleted_at.isoformat(), (deleted_at + timedelta(days=30)).isoformat(), business_id))
         connection.execute("UPDATE business_requests SET status=?,reviewed_by=?,reviewed_at=?,review_note=? WHERE id=?", ("Approved" if approve else "Rejected", actor, now, note.strip(), int(request_id)))
-    safe_root = STORAGE.resolve()
-    for folder in set(folders):
-        if safe_root in folder.parents and folder.exists():
-            shutil.rmtree(folder)
     log_activity(actor, "business_request_approved" if approve else "business_request_rejected", f"business:{request['business_id']}", {"request_type": request["request_type"], "request_id": request_id, "note": note})
 
 

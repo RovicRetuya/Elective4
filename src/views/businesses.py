@@ -207,18 +207,18 @@ if is_owner and permissions.get("view"):
     else:
         st.caption("No admin requests submitted for this business.")
     with st.expander("Delete this business"):
-        st.warning("Deleting is permanent. It removes this business's uploaded data and compatibility rules and revokes member access. It does not delete member accounts.")
+        st.warning("This removes the business from everyone's workspace immediately. You can request Admin recovery for 30 days; after that, its uploaded files and business data are permanently removed. Member accounts are not deleted.")
         delete_action = f"business_delete_{current_id}"
         if st.button("Delete business…", key=f"biz_delete_start_{current_id}"):
             st.session_state["confirm_business_delete_id"] = current_id
         if st.session_state.get("confirm_business_delete_id") == current_id:
-            st.error(f"Are you sure you want to permanently delete **{selected_business['name']}**?")
-            confirm_delete = st.checkbox("Yes, I understand this cannot be undone.", key=confirmation_key(delete_action))
+            st.error(f"Are you sure you want to delete **{selected_business['name']}**? You can request recovery within 30 days.")
+            confirm_delete = st.checkbox("Yes, delete this business and start its 30-day recovery period.", key=confirmation_key(delete_action))
             confirm_col, cancel_col = st.columns(2)
             with confirm_col:
-                if st.button("Yes, permanently delete", type="primary", disabled=not confirm_delete, key=f"biz_delete_confirm_button_{current_id}"):
+                if st.button("Delete business", type="primary", disabled=not confirm_delete, key=f"biz_delete_confirm_button_{current_id}"):
                     try:
-                        with st.spinner("Deleting business data and member access…"):
+                        with st.spinner("Deleting business from active workspaces…"):
                             delete_business(owner, current_id)
                         st.session_state.pop("confirm_business_delete_id", None)
                         reset_confirmation(delete_action)
@@ -227,7 +227,7 @@ if is_owner and permissions.get("view"):
                         st.session_state.pop("active_dataset_name", None)
                         st.session_state.pop("active_inventory", None)
                         st.session_state.pop("active_inventory_name", None)
-                        finish_action("Business deleted. Its members can no longer access its data.")
+                        finish_action("Business deleted. You can request its recovery from Account Settings for 30 days.")
                         st.rerun()
                     except ValueError as error:
                         st.error(str(error))

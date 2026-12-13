@@ -16,10 +16,10 @@ Capstone project, BS Information Technology (Data Analytics), Pangasinan State U
 | **Recommendations** | Apriori association rules on all orders or within a K-means product cluster; adjustable minimum support, confidence, and lift; bundle and cross-sell suggestions. |
 | **Reports** | Export sales performance, product performance, clustering, market basket, bundle, cross-sell, data-quality, and inventory reports as CSV, Excel workbooks, or PDF. Reports use the active workspace dataset; data-quality exports use a selected saved version. |
 | **Data Upload** | CSV preview, automatic column detection with manual mapping, validation and cleaning summary, cleaned CSV download, and activation for all screens. |
-| **Businesses** | Create shared business workspaces, invite existing User accounts, choose view/upload/modify/member-management permissions, delete a business after owner confirmation, or request Admin approval to transfer ownership. |
+| **Businesses** | Create shared business workspaces, invite existing User accounts, choose view/upload/modify/member-management permissions, delete a business after owner confirmation with a 30-day recovery window, or request Admin approval to transfer ownership. Owners can request recovery from Account Settings; Admin approves or rejects the request. |
 | **Guide** | View Admin-published sales and inventory CSV examples, download them, and read plain-language explanations of uploads and analytics. |
 | **Profile customization** | Change your account display name and picture; business owners can change a business name and picture. |
-| **Admin business monitoring** | Inspect business owners, status, creation times, members, permissions, join times, and review ownership-transfer requests. |
+| **Admin business monitoring** | Inspect business owners, status, creation and deletion times, recovery deadlines, members, permissions, join times, and review ownership-transfer and recovery requests. Expired deleted businesses are automatically purged the next time the application accesses its database. |
 
 ## Getting started
 
