@@ -1,7 +1,7 @@
 import streamlit as st
 
 from src.repository import account_profile, change_password, delete_dataset_version, list_dataset_versions, update_display_name
-from src.state import active_name, display_name, signed_in_user
+from src.state import ROLE_USER, active_name, current_business_id, current_business_permissions, current_role, display_name, signed_in_user
 from src.ui import page_header
 
 page_header("Account Settings", "Manage your profile, password, and uploaded data.")
@@ -40,8 +40,14 @@ with security_tab:
 
 with data_tab:
     st.warning("Deleting an uploaded dataset version permanently removes its stored source and cleaned files. This cannot be undone.")
-    versions = list_dataset_versions(email)
-    if not versions:
+    business_id = current_business_id() if current_role() == ROLE_USER else None
+    permissions = current_business_permissions() if current_role() == ROLE_USER else {"modify": False, "view": True}
+    if not permissions.get("view"):
+        st.info("You do not have permission to view this business's uploaded datasets.")
+    versions = list_dataset_versions(email, business_id) if permissions.get("view") and business_id is not None else (list_dataset_versions(email) if permissions.get("view") else [])
+    if not permissions.get("view"):
+        pass
+    elif not versions:
         st.info("You have no uploaded dataset versions.")
     else:
         choices = {
@@ -51,13 +57,15 @@ with data_tab:
         selected_label = st.selectbox("Dataset version", list(choices), key="settings_dataset_version")
         selected = choices[selected_label]
         st.caption(f"SHA-256: {selected['checksum']}")
-        confirm_delete = st.checkbox("I understand this permanently deletes the selected uploaded data.", key="settings_confirm_delete")
-        if st.button("Delete selected dataset version", type="primary", disabled=not confirm_delete, key="settings_delete_dataset"):
-            delete_dataset_version(email, selected["id"], selected["version"])
-            if active_name() == selected["source_name"]:
+        confirm_delete = st.checkbox("I understand this permanently deletes the selected uploaded data.", key="settings_confirm_delete") if permissions.get("modify") else False
+        if permissions.get("modify") and st.button("Delete selected dataset version", type="primary", disabled=not confirm_delete, key="settings_delete_dataset"):
+            delete_dataset_version(email, selected["id"], selected["version"], business_id)
+            if selected.get("is_active"):
                 st.session_state.pop("active_sales", None)
                 st.session_state.pop("active_dataset_name", None)
                 st.session_state.pop("active_inventory", None)
                 st.session_state.pop("active_inventory_name", None)
             st.success("Uploaded dataset version deleted.")
             st.rerun()
+        elif not permissions.get("modify"):
+            st.caption("You need modify permission in this business to delete its dataset versions.")

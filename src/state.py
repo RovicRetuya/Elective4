@@ -5,7 +5,10 @@ import time
 from pathlib import Path
 
 from src.sample_data import load_olist_sales, load_sales
-from src.repository import account_authorization, active_system_dataset, authenticate_account, log_activity
+from src.repository import (
+    account_authorization, active_business_dataset, active_system_dataset,
+    authenticate_account, business_access, list_user_businesses, log_activity,
+)
 
 SAMPLE_NAME = "Built-in sample"
 DEFAULT_NAME = "Olist Brazilian e-commerce dataset"
@@ -42,6 +45,10 @@ def authenticate(username: str, password: str) -> bool:
     st.session_state["signed_in_user"] = record["email"]
     st.session_state["display_name"] = record["display_name"]
     st.session_state["workspace_role"] = record["role"]
+    if record["role"] == ROLE_USER:
+        businesses = list_user_businesses(record["email"])
+        if businesses:
+            st.session_state["active_business_id"] = businesses[0]["id"]
     now = time.time()
     st.session_state["session_started_at"] = now
     st.session_state["last_activity_at"] = now
@@ -60,7 +67,7 @@ def display_name() -> str:
 def sign_out() -> None:
     if is_authenticated():
         log_activity(signed_in_user(), "logout", "account")
-    for key in ("authenticated", "signed_in_user", "display_name", "workspace_role", "session_started_at", "last_activity_at", "basket_result", "focused_rule", "active_sales", "active_dataset_name", "active_inventory", "active_inventory_name"):
+    for key in ("authenticated", "signed_in_user", "display_name", "workspace_role", "session_started_at", "last_activity_at", "basket_result", "focused_rule", "active_sales", "active_dataset_name", "active_inventory", "active_inventory_name", "active_business_id", "business_selector"):
         st.session_state.pop(key, None)
 
 
@@ -83,6 +90,39 @@ def touch_session() -> bool:
     return True
 
 
+def current_business_id() -> int | None:
+    if current_role() != ROLE_USER:
+        return None
+    businesses = list_user_businesses(signed_in_user())
+    valid_ids = {int(row["id"]) for row in businesses}
+    selected = st.session_state.get("active_business_id")
+    if selected is not None and int(selected) in valid_ids:
+        return int(selected)
+    if businesses:
+        selected = int(businesses[0]["id"])
+        switch_business(selected)
+        return selected
+    return None
+
+
+def current_business_permissions() -> dict:
+    business_id = current_business_id()
+    access = business_access(signed_in_user(), business_id) if business_id is not None else None
+    return access["permissions"] if access else {"view": False, "upload": False, "modify": False, "manage_members": False}
+
+
+def switch_business(business_id: int) -> None:
+    access = business_access(signed_in_user(), int(business_id))
+    if not access:
+        raise ValueError("You are not a member of that business.")
+    st.session_state["active_business_id"] = int(business_id)
+    for key in list(st.session_state):
+        if key.startswith(("saved_sales_", "saved_products_", "saved_report_")):
+            st.session_state.pop(key, None)
+    for key in ("active_sales", "active_dataset_name", "active_inventory", "active_inventory_name", "basket_result", "focused_rule", "pending_sales", "pending_summary", "pending_name"):
+        st.session_state.pop(key, None)
+
+
 def active_sales():
     """Return the active dataset; users start empty until they upload sales."""
     if "active_sales" not in st.session_state:
@@ -96,7 +136,15 @@ def active_sales():
             else:
                 activate(empty_sales(), "No active system dataset")
         else:
-            activate(empty_sales(), EMPTY_NAME)
+            business_id = current_business_id()
+            dataset = active_business_dataset(business_id, "SALES") if business_id is not None else None
+            if dataset and Path(dataset["cleaned_path"]).is_file():
+                data = pd.read_csv(dataset["cleaned_path"], parse_dates=["sales_date"])
+                if "revenue" not in data:
+                    data["revenue"] = pd.to_numeric(data["quantity"], errors="coerce") * pd.to_numeric(data["unit_price"], errors="coerce")
+                activate(data, f"{dataset['name']} v{dataset['version']}")
+            else:
+                activate(empty_sales(), EMPTY_NAME)
     return st.session_state["active_sales"].copy()
 
 
@@ -109,11 +157,18 @@ def empty_sales():
 
 def active_inventory():
     """Return the active catalog for this authenticated workspace session."""
-    if "active_inventory" not in st.session_state and current_role() == ROLE_ADMIN:
-        system_dataset = active_system_dataset("INVENTORY")
-        if system_dataset and Path(system_dataset["cleaned_path"]).is_file():
-            st.session_state["active_inventory"] = pd.read_csv(system_dataset["cleaned_path"])
-            st.session_state["active_inventory_name"] = f"System: {system_dataset['name']} v{system_dataset['active_version']}"
+    if "active_inventory" not in st.session_state:
+        if current_role() == ROLE_ADMIN:
+            dataset = active_system_dataset("INVENTORY")
+            if dataset and Path(dataset["cleaned_path"]).is_file():
+                st.session_state["active_inventory"] = pd.read_csv(dataset["cleaned_path"])
+                st.session_state["active_inventory_name"] = f"System: {dataset['name']} v{dataset['active_version']}"
+        else:
+            business_id = current_business_id()
+            dataset = active_business_dataset(business_id, "INVENTORY") if business_id is not None else None
+            if dataset and Path(dataset["cleaned_path"]).is_file():
+                st.session_state["active_inventory"] = pd.read_csv(dataset["cleaned_path"])
+                st.session_state["active_inventory_name"] = f"{dataset['name']} v{dataset['version']}"
     return st.session_state.get("active_inventory", _empty_inventory()).copy()
 
 

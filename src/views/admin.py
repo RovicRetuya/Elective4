@@ -10,7 +10,8 @@ from src.repository import (
     LIFECYCLE_STATES, create_user_account, get_model_configurations, list_accounts, list_activity, system_dataset_lifecycle_history,
     list_all_compatibility_rules, list_system_datasets, save_model_configuration,
     save_system_dataset_version, set_account_active, set_account_role,
-    system_overview, update_system_version_lifecycle,
+    list_admin_businesses, list_business_members, list_business_requests,
+    resolve_business_request, system_overview, update_system_version_lifecycle,
 )
 from src.state import ROLE_ADMIN, activate, activate_inventory, active_inventory, active_name, active_sales, current_role, signed_in_user, sign_out
 from src.ui import explainer, page_header
@@ -24,12 +25,13 @@ actor = signed_in_user()
 overview = system_overview()
 with st.container(horizontal=True, gap="medium"):
     st.metric("Users", f"{overview['users']:,}")
+    st.metric("Businesses", f"{overview['businesses']:,}")
     st.metric("System datasets", f"{overview['datasets']:,}")
     st.metric("Dataset versions", f"{overview['versions']:,}")
     st.metric("Activity events", f"{overview['activity']:,}")
 explainer("Governance console", "System datasets require validation review and approval before activation. Passwords, tokens, and private transaction details are never written to activity logs.", "⚙")
 
-overview_tab, accounts_tab, datasets_tab, config_tab, activity_tab = st.tabs(["Overview", "Users & roles", "System datasets", "Configuration", "Activity & security"])
+overview_tab, accounts_tab, datasets_tab, businesses_tab, config_tab, activity_tab = st.tabs(["Overview", "Users & roles", "System datasets", "Businesses & requests", "Configuration", "Activity & security"])
 
 with overview_tab:
     sales = active_sales()
@@ -222,6 +224,48 @@ with datasets_tab:
             if st.button("Restore to approval review", key="admin_restore_dataset_version"):
                 update_system_version_lifecycle(actor, selected["id"], selected["version"], "Needs Review", note)
                 st.rerun()
+
+with businesses_tab:
+    st.subheader("Business communities", anchor=False)
+    st.caption("Review active businesses, owners, creation times, member lists, and each member's join time.")
+    businesses = list_admin_businesses()
+    if businesses:
+        st.dataframe(pd.DataFrame(businesses), width="stretch", hide_index=True)
+        selected_business_id = st.selectbox("Inspect business", [row["id"] for row in businesses], format_func=lambda value: next(f"{row['name']} · {row['status']}" for row in businesses if row["id"] == value), key="admin_business_inspect")
+        members = list_business_members(selected_business_id, actor)
+        st.dataframe(pd.DataFrame([{"email": row["email"], "display_name": row["display_name"], "joined_at": row["joined_at"], "active": row["active"], "permissions": row["permissions"], "invited_by": row["invited_by"]} for row in members]), width="stretch", hide_index=True)
+    else:
+        st.info("No businesses have been created.")
+    st.subheader("Owner requests", anchor=False)
+    requests = list_business_requests()
+    pending_requests = [row for row in requests if row["status"] == "Pending"]
+    if requests:
+        st.dataframe(pd.DataFrame(requests), width="stretch", hide_index=True)
+    if pending_requests:
+        selected_request = st.selectbox("Request to review", [row["id"] for row in pending_requests], format_func=lambda value: next(f"{row['business_name']} · {row['request_type']} · {row['requested_by']}" for row in pending_requests if row["id"] == value), key="admin_business_request")
+        request = next(row for row in pending_requests if row["id"] == selected_request)
+        review_note = st.text_input("Review note", key="admin_business_request_note")
+        if request["request_type"] == "DELETE":
+            confirm_delete = st.checkbox("Confirm permanent removal of this business's uploaded data and member access.", key="admin_business_delete_confirm")
+            approve_disabled = not confirm_delete
+        else:
+            approve_disabled = False
+        approve_col, reject_col = st.columns(2)
+        with approve_col:
+            if st.button("Approve request", type="primary", disabled=approve_disabled, key="admin_business_request_approve"):
+                try:
+                    resolve_business_request(actor, request["id"], True, review_note)
+                    st.success("Business request approved.")
+                    st.rerun()
+                except ValueError as error:
+                    st.error(str(error))
+        with reject_col:
+            if st.button("Reject request", key="admin_business_request_reject"):
+                resolve_business_request(actor, request["id"], False, review_note)
+                st.success("Business request rejected.")
+                st.rerun()
+    elif not requests:
+        st.caption("No deletion or ownership transfer requests have been submitted.")
 
 with config_tab:
     st.subheader("Cleaning and model configuration", anchor=False)

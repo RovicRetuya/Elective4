@@ -15,7 +15,7 @@ from src.repository import (
 )
 from src.reporting import csv_bytes, pdf_bytes, xlsx_bytes
 from src.state import (
-    ROLE_ADMIN, ROLE_USER, active_inventory, active_name, active_sales,
+    ROLE_ADMIN, ROLE_USER, active_inventory, active_name, active_sales, current_business_id,
     current_role, signed_in_user,
 )
 from src.ui import page_header
@@ -136,7 +136,7 @@ elif report_type == "Data Quality":
         versions = [row for row in list_system_datasets() if row.get("version") is not None]
         choices = {f"{row['name']} · v{row['version']} · {row['lifecycle']}": row for row in versions}
     else:
-        versions = list_dataset_versions(owner)
+        versions = list_dataset_versions(owner, current_business_id())
         choices = {f"{row['dataset_type']} · {row['source_name']} · v{row['version']} · {row['created_at']}": row for row in versions}
     if not choices:
         st.info("No uploaded dataset validation report is available for this account yet.")

@@ -62,6 +62,43 @@ def _connect():
             active INTEGER NOT NULL DEFAULT 1,
             created_at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS businesses (
+            id INTEGER PRIMARY KEY,
+            name TEXT NOT NULL,
+            owner_email TEXT NOT NULL REFERENCES accounts(email),
+            status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK(status IN ('ACTIVE','DELETE_PENDING','DELETED')),
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS business_memberships (
+            business_id INTEGER NOT NULL REFERENCES businesses(id),
+            email TEXT NOT NULL REFERENCES accounts(email),
+            permissions_json TEXT NOT NULL,
+            joined_at TEXT NOT NULL,
+            active INTEGER NOT NULL DEFAULT 1,
+            invited_by TEXT NOT NULL,
+            PRIMARY KEY(business_id,email)
+        );
+        CREATE TABLE IF NOT EXISTS business_requests (
+            id INTEGER PRIMARY KEY,
+            business_id INTEGER NOT NULL REFERENCES businesses(id),
+            request_type TEXT NOT NULL CHECK(request_type IN ('DELETE','TRANSFER_OWNERSHIP')),
+            requested_by TEXT NOT NULL,
+            target_email TEXT,
+            status TEXT NOT NULL DEFAULT 'Pending' CHECK(status IN ('Pending','Approved','Rejected')),
+            created_at TEXT NOT NULL,
+            reviewed_by TEXT,
+            reviewed_at TEXT,
+            review_note TEXT NOT NULL DEFAULT ''
+        );
+        CREATE TABLE IF NOT EXISTS business_active_datasets (
+            business_id INTEGER NOT NULL REFERENCES businesses(id),
+            dataset_type TEXT NOT NULL CHECK(dataset_type IN ('SALES','INVENTORY')),
+            dataset_id INTEGER NOT NULL REFERENCES datasets(id),
+            version INTEGER NOT NULL,
+            updated_by TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY(business_id,dataset_type)
+        );
         CREATE TABLE IF NOT EXISTS system_datasets (
             id INTEGER PRIMARY KEY,
             name TEXT NOT NULL UNIQUE,
@@ -123,6 +160,12 @@ def _connect():
     system_columns = {row["name"] for row in connection.execute("PRAGMA table_info(system_datasets)")}
     if "user_guide" not in system_columns:
         connection.execute("ALTER TABLE system_datasets ADD COLUMN user_guide INTEGER NOT NULL DEFAULT 0")
+    dataset_columns = {row["name"] for row in connection.execute("PRAGMA table_info(datasets)")}
+    if "business_id" not in dataset_columns:
+        connection.execute("ALTER TABLE datasets ADD COLUMN business_id INTEGER REFERENCES businesses(id)")
+    rule_columns = {row["name"] for row in connection.execute("PRAGMA table_info(compatibility_rules)")}
+    if "business_id" not in rule_columns:
+        connection.execute("ALTER TABLE compatibility_rules ADD COLUMN business_id INTEGER REFERENCES businesses(id)")
     admin = connection.execute("SELECT email FROM accounts WHERE role='Admin'").fetchone()
     if admin is None:
         connection.execute(
@@ -135,6 +178,26 @@ def _connect():
             "INSERT INTO accounts(email,display_name,password_hash,role,active,created_at) VALUES(?,?,?,?,?,?)",
             ("user@baisket.local", "Demo User", _hash_password("User123!"), "User", 1, datetime.now(timezone.utc).isoformat()),
         )
+    for account in connection.execute("SELECT email,display_name FROM accounts WHERE role='User'").fetchall():
+        member = connection.execute("SELECT business_id FROM business_memberships WHERE email=? ORDER BY joined_at LIMIT 1", (account["email"],)).fetchone()
+        if member is None:
+            now = datetime.now(timezone.utc).isoformat()
+            business_name = (account["display_name"] or account["email"].split("@")[0]).strip() + "'s business"
+            business_id = connection.execute("INSERT INTO businesses(name,owner_email,created_at) VALUES(?,?,?)", (business_name, account["email"], now)).lastrowid
+            connection.execute("INSERT INTO business_memberships(business_id,email,permissions_json,joined_at,active,invited_by) VALUES(?,?,?,?,1,?)", (business_id, account["email"], json.dumps({"view": True, "upload": True, "modify": True, "manage_members": True}), now, account["email"]))
+            connection.execute("UPDATE datasets SET business_id=?,business_key=? WHERE owner=? AND business_id IS NULL", (business_id, str(business_id), account["email"]))
+        else:
+            business_id = member["business_id"]
+        connection.execute("UPDATE compatibility_rules SET business_id=? WHERE owner=? AND business_id IS NULL", (business_id, account["email"]))
+        for dataset in connection.execute(
+            "SELECT d.id,d.dataset_type,(SELECT v.version FROM dataset_versions v WHERE v.dataset_id=d.id ORDER BY v.version DESC LIMIT 1) AS version "
+            "FROM datasets d WHERE d.business_id=? AND NOT EXISTS "
+            "(SELECT 1 FROM business_active_datasets a WHERE a.business_id=d.business_id AND a.dataset_type=d.dataset_type) "
+            "AND d.id=(SELECT d2.id FROM datasets d2 WHERE d2.business_id=d.business_id AND d2.dataset_type=d.dataset_type ORDER BY d2.created_at DESC,d2.id DESC LIMIT 1)",
+            (business_id,),
+        ).fetchall():
+            if dataset["version"] is not None:
+                connection.execute("INSERT OR IGNORE INTO business_active_datasets(business_id,dataset_type,dataset_id,version,updated_by,updated_at) VALUES(?,?,?,?,?,?)", (business_id, dataset["dataset_type"], dataset["id"], dataset["version"], account["email"], datetime.now(timezone.utc).isoformat()))
     source = ROOT / "data" / "olist_sales.csv"
     olist = connection.execute("SELECT id FROM system_datasets WHERE name='Olist Brazilian e-commerce dataset'").fetchone()
     if olist is None:
@@ -211,6 +274,221 @@ def account_authorization(email: str) -> dict | None:
     return {"role": row["role"], "active": bool(row["active"])} if row else None
 
 
+BUSINESS_PERMISSIONS = ("view", "upload", "modify", "manage_members")
+OWNER_PERMISSIONS = {"view": True, "upload": True, "modify": True, "manage_members": True}
+
+
+def list_user_businesses(email: str) -> list[dict]:
+    email = (email or "").strip().casefold()
+    with _connect() as connection:
+        rows = connection.execute(
+            "SELECT b.id,b.name,b.owner_email,b.status,b.created_at,m.permissions_json,m.joined_at "
+            "FROM businesses b JOIN business_memberships m ON m.business_id=b.id "
+            "WHERE m.email=? AND m.active=1 AND b.status='ACTIVE' ORDER BY b.created_at,b.id",
+            (email,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def business_access(email: str, business_id: int) -> dict | None:
+    email = (email or "").strip().casefold()
+    with _connect() as connection:
+        row = connection.execute(
+            "SELECT b.id,b.name,b.owner_email,b.status,b.created_at,m.permissions_json,m.joined_at "
+            "FROM businesses b JOIN business_memberships m ON m.business_id=b.id "
+            "WHERE b.id=? AND m.email=? AND m.active=1 AND b.status='ACTIVE'",
+            (int(business_id), email),
+        ).fetchone()
+    if not row:
+        return None
+    result = dict(row)
+    result["is_owner"] = result["owner_email"] == email
+    result["permissions"] = OWNER_PERMISSIONS.copy() if result["is_owner"] else {**{key: False for key in BUSINESS_PERMISSIONS}, **json.loads(result["permissions_json"])}
+    return result
+
+
+def _checked_business_id(connection, email: str, business_id: int | None, permission: str) -> int:
+    email = (email or "").strip().casefold()
+    if business_id is None:
+        row = connection.execute("SELECT b.id FROM businesses b JOIN business_memberships m ON m.business_id=b.id WHERE m.email=? AND m.active=1 AND b.status='ACTIVE' ORDER BY b.created_at,b.id LIMIT 1", (email,)).fetchone()
+        business_id = row["id"] if row else None
+    if business_id is None:
+        raise ValueError("Select an active business first.")
+    row = connection.execute("SELECT b.owner_email,b.status,m.permissions_json FROM businesses b JOIN business_memberships m ON m.business_id=b.id WHERE b.id=? AND m.email=? AND m.active=1", (int(business_id), email)).fetchone()
+    if not row or row["status"] != "ACTIVE":
+        raise ValueError("You are not an active member of this business.")
+    permissions = OWNER_PERMISSIONS if row["owner_email"] == email else json.loads(row["permissions_json"])
+    if not permissions.get(permission, False):
+        raise ValueError(f"This business has not granted you {permission.replace('_', ' ')} access.")
+    return int(business_id)
+
+
+def create_business(owner: str, name: str) -> int:
+    owner = (owner or "").strip().casefold()
+    name = " ".join((name or "").strip().split())
+    if not name or len(name) > 100:
+        raise ValueError("Business name must contain 1 to 100 characters.")
+    now = datetime.now(timezone.utc).isoformat()
+    with _connect() as connection:
+        account = connection.execute("SELECT role,active FROM accounts WHERE email=?", (owner,)).fetchone()
+        if not account or not account["active"] or account["role"] != "User":
+            raise ValueError("An active User account is required to create a business.")
+        business_id = connection.execute("INSERT INTO businesses(name,owner_email,created_at) VALUES(?,?,?)", (name, owner, now)).lastrowid
+        connection.execute("INSERT INTO business_memberships(business_id,email,permissions_json,joined_at,active,invited_by) VALUES(?,?,?,?,1,?)", (business_id, owner, json.dumps(OWNER_PERMISSIONS), now, owner))
+    log_activity(owner, "business_created", f"business:{business_id}", {"name": name})
+    return business_id
+
+
+def list_business_members(business_id: int, actor: str) -> list[dict]:
+    actor = (actor or "").strip().casefold()
+    with _connect() as connection:
+        account = connection.execute("SELECT role,active FROM accounts WHERE email=?", (actor,)).fetchone()
+        membership = connection.execute("SELECT m.permissions_json,b.owner_email FROM business_memberships m JOIN businesses b ON b.id=m.business_id WHERE m.business_id=? AND m.email=? AND m.active=1 AND b.status='ACTIVE'", (int(business_id), actor)).fetchone()
+        is_admin = bool(account and account["active"] and account["role"] == "Admin")
+        can_view_roster = bool(membership and (membership["owner_email"] == actor or json.loads(membership["permissions_json"]).get("view")))
+        if not is_admin and not can_view_roster:
+            raise ValueError("You do not have permission to view this business's member list.")
+        rows = connection.execute(
+            "SELECT m.email,a.display_name,m.permissions_json,m.joined_at,m.active,m.invited_by "
+            "FROM business_memberships m JOIN accounts a ON a.email=m.email WHERE m.business_id=? ORDER BY m.joined_at,m.email",
+            (int(business_id),),
+        ).fetchall()
+    return [{**dict(row), "permissions": json.loads(row["permissions_json"])} for row in rows]
+
+
+def invite_business_member(actor: str, business_id: int, email: str, permissions: dict) -> None:
+    actor, email = (actor or "").strip().casefold(), (email or "").strip().casefold()
+    clean_permissions = {key: bool(permissions.get(key, False)) for key in BUSINESS_PERMISSIONS}
+    if not clean_permissions["view"] and any(clean_permissions[key] for key in BUSINESS_PERMISSIONS[1:]):
+        raise ValueError("A member must have viewing access before other permissions can be granted.")
+    with _connect() as connection:
+        business = connection.execute("SELECT owner_email,status FROM businesses WHERE id=?", (int(business_id),)).fetchone()
+        account = connection.execute("SELECT role,active FROM accounts WHERE email=?", (email,)).fetchone()
+        manager = connection.execute("SELECT permissions_json FROM business_memberships WHERE business_id=? AND email=? AND active=1", (int(business_id), actor)).fetchone()
+        can_manage = bool(business and business["owner_email"] == actor) or bool(manager and json.loads(manager["permissions_json"]).get("manage_members"))
+        if not business or business["status"] != "ACTIVE" or not can_manage:
+            raise ValueError("You do not have permission to manage this business.")
+        if not account or not account["active"] or account["role"] != "User":
+            raise ValueError("The invited person must have an active User account first.")
+        if email == business["owner_email"]:
+            raise ValueError("The business owner already has full access.")
+        now = datetime.now(timezone.utc).isoformat()
+        try:
+            connection.execute("INSERT INTO business_memberships(business_id,email,permissions_json,joined_at,active,invited_by) VALUES(?,?,?,?,1,?)", (int(business_id), email, json.dumps(clean_permissions), now, actor))
+        except sqlite3.IntegrityError:
+            connection.execute("UPDATE business_memberships SET permissions_json=?,joined_at=?,active=1,invited_by=? WHERE business_id=? AND email=?", (json.dumps(clean_permissions), now, actor, int(business_id), email))
+    log_activity(actor, "business_member_added", f"business:{business_id}", {"member": email, "permissions": clean_permissions})
+
+
+def update_business_member(actor: str, business_id: int, email: str, permissions: dict) -> None:
+    actor, email = (actor or "").strip().casefold(), (email or "").strip().casefold()
+    clean_permissions = {key: bool(permissions.get(key, False)) for key in BUSINESS_PERMISSIONS}
+    if not clean_permissions["view"] and any(clean_permissions[key] for key in BUSINESS_PERMISSIONS[1:]):
+        raise ValueError("A member must have viewing access before other permissions can be granted.")
+    with _connect() as connection:
+        business = connection.execute("SELECT owner_email,status FROM businesses WHERE id=?", (int(business_id),)).fetchone()
+        manager = connection.execute("SELECT permissions_json FROM business_memberships WHERE business_id=? AND email=? AND active=1", (int(business_id), actor)).fetchone()
+        member = connection.execute("SELECT 1 FROM business_memberships WHERE business_id=? AND email=? AND active=1", (int(business_id), email)).fetchone()
+        can_manage = bool(business and business["owner_email"] == actor) or bool(manager and json.loads(manager["permissions_json"]).get("manage_members"))
+        if not business or business["status"] != "ACTIVE" or not can_manage or not member:
+            raise ValueError("You cannot change this business member.")
+        if email == business["owner_email"]:
+            raise ValueError("The owner always keeps full access.")
+        connection.execute("UPDATE business_memberships SET permissions_json=? WHERE business_id=? AND email=?", (json.dumps(clean_permissions), int(business_id), email))
+    log_activity(actor, "business_member_permissions_changed", f"business:{business_id}", {"member": email, "permissions": clean_permissions})
+
+
+def remove_business_member(actor: str, business_id: int, email: str) -> None:
+    actor, email = (actor or "").strip().casefold(), (email or "").strip().casefold()
+    with _connect() as connection:
+        business = connection.execute("SELECT owner_email FROM businesses WHERE id=? AND status='ACTIVE'", (int(business_id),)).fetchone()
+        manager = connection.execute("SELECT permissions_json FROM business_memberships WHERE business_id=? AND email=? AND active=1", (int(business_id), actor)).fetchone()
+        can_manage = bool(business and business["owner_email"] == actor) or bool(manager and json.loads(manager["permissions_json"]).get("manage_members"))
+        if not business or not can_manage or business["owner_email"] == email:
+            raise ValueError("The owner cannot be removed, or you lack permission.")
+        connection.execute("UPDATE business_memberships SET active=0 WHERE business_id=? AND email=?", (int(business_id), email))
+    log_activity(actor, "business_member_removed", f"business:{business_id}", {"member": email})
+
+
+def request_business_action(actor: str, business_id: int, request_type: str, target_email: str = "") -> None:
+    actor = (actor or "").strip().casefold()
+    target_email = (target_email or "").strip().casefold() or None
+    if request_type not in {"DELETE", "TRANSFER_OWNERSHIP"}:
+        raise ValueError("Unknown business request.")
+    with _connect() as connection:
+        business = connection.execute("SELECT owner_email,status FROM businesses WHERE id=?", (int(business_id),)).fetchone()
+        if not business or business["owner_email"] != actor or business["status"] != "ACTIVE":
+            raise ValueError("Only the active business owner can make this request.")
+        if connection.execute("SELECT 1 FROM business_requests WHERE business_id=? AND status='Pending'", (int(business_id),)).fetchone():
+            raise ValueError("This business already has a pending admin request.")
+        if request_type == "TRANSFER_OWNERSHIP":
+            if not target_email or target_email == actor or not connection.execute("SELECT 1 FROM business_memberships WHERE business_id=? AND email=? AND active=1", (int(business_id), target_email)).fetchone():
+                raise ValueError("Choose another active member of this business as the new owner.")
+        connection.execute("INSERT INTO business_requests(business_id,request_type,requested_by,target_email,created_at) VALUES(?,?,?,?,?)", (int(business_id), request_type, actor, target_email, datetime.now(timezone.utc).isoformat()))
+    log_activity(actor, "business_admin_request", f"business:{business_id}", {"request_type": request_type, "target_email": target_email})
+
+
+def list_admin_businesses() -> list[dict]:
+    with _connect() as connection:
+        rows = connection.execute(
+            "SELECT b.id,b.name,b.owner_email,b.status,b.created_at, "
+            "(SELECT COUNT(*) FROM business_memberships m WHERE m.business_id=b.id AND m.active=1) AS member_count "
+            "FROM businesses b ORDER BY b.created_at DESC,b.id DESC"
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def list_business_requests(requested_by: str | None = None) -> list[dict]:
+    with _connect() as connection:
+        query = "SELECT r.id,r.business_id,b.name AS business_name,r.request_type,r.requested_by,r.target_email,r.status,r.created_at,r.reviewed_by,r.reviewed_at,r.review_note FROM business_requests r JOIN businesses b ON b.id=r.business_id"
+        if requested_by:
+            rows = connection.execute(query + " WHERE r.requested_by=? ORDER BY r.created_at DESC", ((requested_by or "").strip().casefold(),)).fetchall()
+        else:
+            rows = connection.execute(query + " ORDER BY CASE r.status WHEN 'Pending' THEN 0 ELSE 1 END,r.created_at DESC").fetchall()
+    return [dict(row) for row in rows]
+
+
+def resolve_business_request(actor: str, request_id: int, approve: bool, note: str = "") -> None:
+    actor = (actor or "").strip().casefold()
+    folders = []
+    now = datetime.now(timezone.utc).isoformat()
+    with _connect() as connection:
+        admin = connection.execute("SELECT role,active FROM accounts WHERE email=?", (actor,)).fetchone()
+        request = connection.execute("SELECT * FROM business_requests WHERE id=? AND status='Pending'", (int(request_id),)).fetchone()
+        if not admin or admin["role"] != "Admin" or not admin["active"]:
+            raise ValueError("Administrator access is required.")
+        if not request:
+            raise ValueError("Pending business request not found.")
+        business_id = request["business_id"]
+        if approve and request["request_type"] == "TRANSFER_OWNERSHIP":
+            old_owner, new_owner = request["requested_by"], request["target_email"]
+            business = connection.execute("SELECT owner_email,status FROM businesses WHERE id=?", (business_id,)).fetchone()
+            new_owner_membership = connection.execute("SELECT active FROM business_memberships WHERE business_id=? AND email=?", (business_id, new_owner)).fetchone()
+            new_owner_account = connection.execute("SELECT role,active FROM accounts WHERE email=?", (new_owner,)).fetchone()
+            if (not business or business["status"] != "ACTIVE" or business["owner_email"] != old_owner
+                    or not new_owner_membership or not new_owner_membership["active"]
+                    or not new_owner_account or not new_owner_account["active"] or new_owner_account["role"] != "User"):
+                raise ValueError("Ownership transfer is no longer valid. The current owner or target member has changed.")
+            connection.execute("UPDATE businesses SET owner_email=?,status='ACTIVE' WHERE id=?", (new_owner, business_id))
+            connection.execute("UPDATE business_memberships SET permissions_json=? WHERE business_id=? AND email=?", (json.dumps({"view": True, "upload": False, "modify": False, "manage_members": False}), business_id, old_owner))
+            connection.execute("UPDATE business_memberships SET permissions_json=? WHERE business_id=? AND email=?", (json.dumps(OWNER_PERMISSIONS), business_id, new_owner))
+        elif approve and request["request_type"] == "DELETE":
+            rows = connection.execute("SELECT v.source_path,v.cleaned_path FROM datasets d JOIN dataset_versions v ON v.dataset_id=d.id WHERE d.business_id=?", (business_id,)).fetchall()
+            folders = [Path(row["source_path"]).resolve().parent for row in rows] + [Path(row["cleaned_path"]).resolve().parent for row in rows]
+            connection.execute("DELETE FROM business_active_datasets WHERE business_id=?", (business_id,))
+            connection.execute("DELETE FROM compatibility_rules WHERE business_id=?", (business_id,))
+            connection.execute("DELETE FROM dataset_versions WHERE dataset_id IN (SELECT id FROM datasets WHERE business_id=?)", (business_id,))
+            connection.execute("DELETE FROM datasets WHERE business_id=?", (business_id,))
+            connection.execute("UPDATE business_memberships SET active=0 WHERE business_id=?", (business_id,))
+            connection.execute("UPDATE businesses SET status='DELETED' WHERE id=?", (business_id,))
+        connection.execute("UPDATE business_requests SET status=?,reviewed_by=?,reviewed_at=?,review_note=? WHERE id=?", ("Approved" if approve else "Rejected", actor, now, note.strip(), int(request_id)))
+    safe_root = STORAGE.resolve()
+    for folder in set(folders):
+        if safe_root in folder.parents and folder.exists():
+            shutil.rmtree(folder)
+    log_activity(actor, "business_request_approved" if approve else "business_request_rejected", f"business:{request['business_id']}", {"request_type": request["request_type"], "request_id": request_id, "note": note})
+
+
 def create_user_account(email: str, password: str, actor: str = "admin") -> None:
     email = (email or "").strip().casefold()
     if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
@@ -225,7 +503,12 @@ def create_user_account(email: str, password: str, actor: str = "admin") -> None
             )
         except sqlite3.IntegrityError as error:
             raise ValueError("An account with that email already exists.") from error
+        now = datetime.now(timezone.utc).isoformat()
+        business_name = email.split("@")[0] + "'s business"
+        business_id = connection.execute("INSERT INTO businesses(name,owner_email,created_at) VALUES(?,?,?)", (business_name, email, now)).lastrowid
+        connection.execute("INSERT INTO business_memberships(business_id,email,permissions_json,joined_at,active,invited_by) VALUES(?,?,?,?,1,?)", (business_id, email, json.dumps(OWNER_PERMISSIONS), now, email))
     log_activity(actor, "account_created", email, {"role": "User"})
+    log_activity(email, "business_created", f"business:{business_id}", {"name": business_name})
 
 
 def list_accounts() -> list[dict]:
@@ -291,13 +574,14 @@ def change_password(email: str, current_password: str, new_password: str) -> Non
     log_activity((email or "").strip().casefold(), "password_change", "account")
 
 
-def delete_dataset_version(owner: str, dataset_id: int, version: int) -> None:
+def delete_dataset_version(owner: str, dataset_id: int, version: int, business_id: int | None = None) -> None:
     owner = (owner or "").strip().casefold()
     with _connect() as connection:
-        row = connection.execute(
-            "SELECT v.source_path,v.cleaned_path FROM dataset_versions v JOIN datasets d ON d.id=v.dataset_id WHERE d.owner=? AND v.dataset_id=? AND v.version=?",
-            (owner, int(dataset_id), int(version)),
-        ).fetchone()
+        if business_id is not None:
+            business_id = _checked_business_id(connection, owner, business_id, "modify")
+            row = connection.execute("SELECT v.source_path,v.cleaned_path,d.dataset_type FROM dataset_versions v JOIN datasets d ON d.id=v.dataset_id WHERE d.business_id=? AND d.id=? AND v.version=?", (business_id, int(dataset_id), int(version))).fetchone()
+        else:
+            row = connection.execute("SELECT v.source_path,v.cleaned_path,d.dataset_type FROM dataset_versions v JOIN datasets d ON d.id=v.dataset_id WHERE d.owner=? AND v.dataset_id=? AND v.version=?", (owner, int(dataset_id), int(version))).fetchone()
         if not row:
             raise ValueError("Dataset version not found.")
         paths = [Path(row["source_path"]).resolve(), Path(row["cleaned_path"]).resolve()]
@@ -305,28 +589,35 @@ def delete_dataset_version(owner: str, dataset_id: int, version: int) -> None:
         if any(root not in path.parents for path in paths):
             raise ValueError("Dataset artifact is outside protected storage.")
         folder = paths[0].parent
+        was_active = bool(business_id is not None and connection.execute("SELECT 1 FROM business_active_datasets WHERE business_id=? AND dataset_id=? AND version=?", (business_id, int(dataset_id), int(version))).fetchone())
+        if was_active:
+            connection.execute("DELETE FROM business_active_datasets WHERE business_id=? AND dataset_type=?", (business_id, row["dataset_type"]))
         connection.execute("DELETE FROM dataset_versions WHERE dataset_id=? AND version=?", (int(dataset_id), int(version)))
         remaining = connection.execute("SELECT COUNT(*) AS count FROM dataset_versions WHERE dataset_id=?", (int(dataset_id),)).fetchone()["count"]
         if not remaining:
             connection.execute("DELETE FROM datasets WHERE id=?", (int(dataset_id),))
+        if was_active:
+            fallback = connection.execute("SELECT d.id,d.dataset_type,v.version FROM datasets d JOIN dataset_versions v ON v.dataset_id=d.id WHERE d.business_id=? AND d.dataset_type=? ORDER BY v.created_at DESC,d.id DESC,v.version DESC LIMIT 1", (business_id, row["dataset_type"])).fetchone()
+            if fallback:
+                connection.execute("INSERT INTO business_active_datasets(business_id,dataset_type,dataset_id,version,updated_by,updated_at) VALUES(?,?,?,?,?,?)", (business_id, fallback["dataset_type"], fallback["id"], fallback["version"], owner, datetime.now(timezone.utc).isoformat()))
     if folder.exists() and root in folder.resolve().parents:
         shutil.rmtree(folder)
     log_activity(owner, "dataset_deletion", f"dataset:{dataset_id}:v{version}")
 
 
 def save_dataset_version(owner: str, dataset_type: str, name: str, source_bytes: bytes,
-                         cleaned: pd.DataFrame, validation: dict) -> dict:
+                         cleaned: pd.DataFrame, validation: dict, business_id: int | None = None) -> dict:
     """Persist an immutable source and cleaned version, returning safe metadata."""
     if dataset_type not in {"SALES", "INVENTORY"}:
         raise ValueError("Unknown dataset type.")
     owner = (owner or "anonymous").strip().casefold()
-    business_key = owner
     checksum = hashlib.sha256(source_bytes).hexdigest()
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     with _connect() as connection:
+        business_id = _checked_business_id(connection, owner, business_id, "upload")
         existing = connection.execute(
-            "SELECT id FROM datasets WHERE owner=? AND business_key=? AND dataset_type=? AND name=?",
-            (owner, business_key, dataset_type, name),
+            "SELECT id FROM datasets WHERE business_id=? AND dataset_type=? AND name=?",
+            (business_id, dataset_type, name),
         ).fetchone()
         if existing:
             dataset_id = existing["id"]
@@ -336,11 +627,11 @@ def save_dataset_version(owner: str, dataset_type: str, name: str, source_bytes:
             ).fetchone()["next_version"]
         else:
             cursor = connection.execute(
-                "INSERT INTO datasets(owner,business_key,dataset_type,name,status,created_at) VALUES(?,?,?,?,?,?)",
-                (owner, business_key, dataset_type, name, "APPROVED", stamp),
+                "INSERT INTO datasets(owner,business_key,dataset_type,name,status,created_at,business_id) VALUES(?,?,?,?,?,?,?)",
+                (owner, str(business_id), dataset_type, name, "APPROVED", stamp, business_id),
             )
             dataset_id, version = cursor.lastrowid, 1
-        folder = STORAGE / owner.replace("@", "_at_") / f"dataset_{dataset_id}" / f"version_{version}"
+        folder = STORAGE / f"business_{business_id}" / f"dataset_{dataset_id}" / f"version_{version}"
         folder.mkdir(parents=True, exist_ok=True)
         source_path = folder / "source.csv"
         cleaned_path = folder / "cleaned.csv"
@@ -350,38 +641,59 @@ def save_dataset_version(owner: str, dataset_type: str, name: str, source_bytes:
             "INSERT INTO dataset_versions(dataset_id,version,source_name,source_path,cleaned_path,checksum,validation_json,created_at) VALUES(?,?,?,?,?,?,?,?)",
             (dataset_id, version, name, str(source_path), str(cleaned_path), checksum, json.dumps(validation), stamp),
         )
-    log_activity(owner, "upload", f"dataset:{dataset_id}:v{version}", {"dataset_type": dataset_type, "checksum": checksum})
-    return {"dataset_id": dataset_id, "version": version, "checksum": checksum, "status": "APPROVED"}
+    log_activity(owner, "upload", f"business:{business_id}:dataset:{dataset_id}:v{version}", {"dataset_type": dataset_type, "checksum": checksum})
+    return {"dataset_id": dataset_id, "version": version, "checksum": checksum, "status": "APPROVED", "business_id": business_id}
 
 
-def list_dataset_versions(owner: str) -> list[dict]:
+def list_dataset_versions(owner: str, business_id: int | None = None) -> list[dict]:
+    owner = (owner or "").strip().casefold()
     with _connect() as connection:
-        rows = connection.execute(
-            "SELECT d.id,d.name,d.dataset_type,d.status,v.version,v.source_name,v.checksum,v.validation_json,v.created_at "
-            "FROM datasets d JOIN dataset_versions v ON v.dataset_id=d.id WHERE d.owner=? ORDER BY v.created_at DESC",
-            ((owner or "").strip().casefold(),),
-        ).fetchall()
+        if business_id is not None:
+            business_id = _checked_business_id(connection, owner, business_id, "view")
+            rows = connection.execute("SELECT d.id,d.name,d.dataset_type,d.status,v.version,v.source_name,v.checksum,v.validation_json,v.created_at,CASE WHEN a.version=v.version THEN 1 ELSE 0 END AS is_active FROM datasets d JOIN dataset_versions v ON v.dataset_id=d.id LEFT JOIN business_active_datasets a ON a.business_id=d.business_id AND a.dataset_id=d.id WHERE d.business_id=? ORDER BY v.created_at DESC", (business_id,)).fetchall()
+        else:
+            rows = connection.execute("SELECT d.id,d.name,d.dataset_type,d.status,v.version,v.source_name,v.checksum,v.validation_json,v.created_at,0 AS is_active FROM datasets d JOIN dataset_versions v ON v.dataset_id=d.id WHERE d.owner=? ORDER BY v.created_at DESC", (owner,)).fetchall()
     return [dict(row) for row in rows]
 
 
+def activate_business_dataset(actor: str, business_id: int, dataset_id: int, version: int) -> None:
+    actor = (actor or "").strip().casefold()
+    with _connect() as connection:
+        business_id = _checked_business_id(connection, actor, business_id, "modify")
+        dataset = connection.execute("SELECT dataset_type FROM datasets WHERE id=? AND business_id=?", (int(dataset_id), business_id)).fetchone()
+        version_row = connection.execute("SELECT 1 FROM dataset_versions WHERE dataset_id=? AND version=?", (int(dataset_id), int(version))).fetchone()
+        if not dataset or not version_row:
+            raise ValueError("Only a saved version from this business can be activated.")
+        connection.execute("INSERT INTO business_active_datasets(business_id,dataset_type,dataset_id,version,updated_by,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(business_id,dataset_type) DO UPDATE SET dataset_id=excluded.dataset_id,version=excluded.version,updated_by=excluded.updated_by,updated_at=excluded.updated_at", (business_id, dataset["dataset_type"], int(dataset_id), int(version), actor, datetime.now(timezone.utc).isoformat()))
+    log_activity(actor, "business_dataset_activation", f"business:{business_id}:dataset:{dataset_id}:v{version}")
+
+
+def active_business_dataset(business_id: int, dataset_type: str) -> dict | None:
+    with _connect() as connection:
+        row = connection.execute("SELECT d.id,d.name,d.dataset_type,a.version,v.cleaned_path,v.source_name,v.checksum FROM business_active_datasets a JOIN datasets d ON d.id=a.dataset_id AND d.business_id=a.business_id JOIN dataset_versions v ON v.dataset_id=a.dataset_id AND v.version=a.version JOIN businesses b ON b.id=a.business_id WHERE a.business_id=? AND a.dataset_type=? AND b.status='ACTIVE'", (int(business_id), dataset_type)).fetchone()
+    return dict(row) if row else None
+
+
 def save_compatibility_rule(owner: str, first_product: str, second_product: str,
-                            decision: str, rationale: str) -> None:
+                            decision: str, rationale: str, business_id: int | None = None) -> None:
     if decision not in {"COMPATIBLE", "INCOMPATIBLE"} or not rationale.strip():
         raise ValueError("A decision and rationale are required.")
     with _connect() as connection:
+        business_id = _checked_business_id(connection, owner, business_id, "modify")
         connection.execute(
-            "INSERT INTO compatibility_rules(owner,first_product,second_product,decision,rationale,created_at) VALUES(?,?,?,?,?,?)",
-            ((owner or "").strip().casefold(), first_product, second_product, decision, rationale.strip(), datetime.now(timezone.utc).isoformat()),
+            "INSERT INTO compatibility_rules(owner,first_product,second_product,decision,rationale,created_at,business_id) VALUES(?,?,?,?,?,?,?)",
+            ((owner or "").strip().casefold(), first_product, second_product, decision, rationale.strip(), datetime.now(timezone.utc).isoformat(), business_id),
         )
-    log_activity(owner, "compatibility_rule_change", "compatibility", {"decision": decision, "product_pair": [first_product, second_product]})
+    log_activity(owner, "compatibility_rule_change", f"business:{business_id}:compatibility", {"decision": decision, "product_pair": [first_product, second_product]})
 
 
-def list_compatibility_rules(owner: str) -> list[dict]:
+def list_compatibility_rules(owner: str, business_id: int | None = None) -> list[dict]:
     with _connect() as connection:
-        rows = connection.execute(
-            "SELECT first_product,second_product,decision,rationale,created_at FROM compatibility_rules WHERE owner=? ORDER BY created_at DESC",
-            ((owner or "").strip().casefold(),),
-        ).fetchall()
+        if business_id is not None:
+            business_id = _checked_business_id(connection, owner, business_id, "view")
+            rows = connection.execute("SELECT first_product,second_product,decision,rationale,created_at FROM compatibility_rules WHERE business_id=? ORDER BY created_at DESC", (business_id,)).fetchall()
+        else:
+            rows = connection.execute("SELECT first_product,second_product,decision,rationale,created_at FROM compatibility_rules WHERE owner=? ORDER BY created_at DESC", ((owner or "").strip().casefold(),)).fetchall()
     return [dict(row) for row in rows]
 
 
@@ -407,6 +719,7 @@ def system_overview() -> dict:
     with _connect() as connection:
         return {
             "users": connection.execute("SELECT COUNT(*) AS value FROM accounts").fetchone()["value"],
+            "businesses": connection.execute("SELECT COUNT(*) AS value FROM businesses WHERE status='ACTIVE'").fetchone()["value"],
             "datasets": connection.execute("SELECT (SELECT COUNT(*) FROM system_datasets) + (SELECT COUNT(*) FROM datasets) AS value").fetchone()["value"],
             "versions": connection.execute("SELECT (SELECT COUNT(*) FROM system_dataset_versions) + (SELECT COUNT(*) FROM dataset_versions) AS value").fetchone()["value"],
             "system_datasets": connection.execute("SELECT COUNT(*) AS value FROM system_datasets").fetchone()["value"],

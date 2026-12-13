@@ -2,21 +2,37 @@ import io
 import pandas as pd
 import streamlit as st
 from src.analytics import FIELDS, REQUIRED, detect_columns, prepare_sales, product_match_report
-from src.repository import get_model_configurations, list_dataset_versions, list_user_dataset_guides, log_activity, save_dataset_version
-from src.state import ROLE_ADMIN, SAMPLE_NAME, activate, active_inventory, active_name, current_role, signed_in_user, use_sample
+from src.repository import activate_business_dataset, get_model_configurations, list_dataset_versions, list_user_dataset_guides, log_activity, save_dataset_version
+from src.state import ROLE_ADMIN, SAMPLE_NAME, activate, active_inventory, active_name, current_business_id, current_business_permissions, current_role, signed_in_user, use_sample
 from src.ui import page_header
 
 NOT_MAPPED = "— Not mapped —"
 MAX_UPLOAD_MB = 100
 is_admin = current_role() == ROLE_ADMIN
 page_header("Sales Data", "Upload historical sales data for the workspace and improve product bundling." if is_admin else "Upload your sales history for personalized product bundling.")
+if is_admin:
+    st.info("Admin-owned sales datasets are managed in Admin Overview → System datasets.")
+    st.stop()
+business_id = current_business_id()
+permissions = current_business_permissions()
 
 with st.expander("Dataset version history"):
-    versions = list_dataset_versions(signed_in_user())
+    versions = list_dataset_versions(signed_in_user(), business_id)
     if versions:
         history = pd.DataFrame(versions)
         history["validation_json"] = history["validation_json"].map(lambda value: "Recorded")
-        st.dataframe(history, width="stretch", hide_index=True)
+        st.dataframe(history[["dataset_type", "name", "version", "is_active", "source_name", "checksum", "created_at"]], width="stretch", hide_index=True)
+        saved_sales_versions = [row for row in versions if row["dataset_type"] == "SALES"]
+        if permissions.get("modify") and saved_sales_versions:
+            version_labels = {f"{row['name']} · v{row['version']} · {'Active' if row['is_active'] else 'Saved'}": row for row in saved_sales_versions}
+            selected_version_label = st.selectbox("Saved sales version", list(version_labels), key=f"saved_sales_version_{business_id}")
+            selected_version = version_labels[selected_version_label]
+            if st.button("Activate selected saved version", key=f"activate_saved_sales_{business_id}"):
+                activate_business_dataset(signed_in_user(), business_id, selected_version["id"], selected_version["version"])
+                for key in ("active_sales", "active_dataset_name", "basket_result"):
+                    st.session_state.pop(key, None)
+                st.success("Saved sales version activated for this business.")
+                st.rerun()
     else:
         st.caption("No persistent uploads recorded for this account yet.")
 
@@ -58,7 +74,11 @@ steps = ["Upload", "Map columns", "Review & activate"]
 st.html('<div class="bk-steps">' + '<i></i>'.join(f'<{"b" if i == step else "span"}>{i}. &nbsp; {label}</{"b" if i == step else "span"}>' for i,label in enumerate(steps,1)) + '</div>')
 with st.container(key="panel_upload"):
     st.html('<div class="bk-upload-intro"><div class="bk-upload-icon">↥</div><h2>Upload your sales CSV</h2><p>Drop your file here, or choose it from your computer.<br>We will help you check it before your active dataset changes.</p></div>')
-    uploaded = st.file_uploader("Drag and drop your CSV here", type=["csv"], max_upload_size=MAX_UPLOAD_MB, key="sales_csv", on_change=new_upload)
+    if permissions.get("upload"):
+        uploaded = st.file_uploader("Drag and drop your CSV here", type=["csv"], max_upload_size=MAX_UPLOAD_MB, key="sales_csv", on_change=new_upload)
+    else:
+        uploaded = None
+        st.info("Your business access is view-only. Ask its owner to grant upload permission.")
     if uploaded is None:
         st.caption("Explore the current dataset using the link below. Use the CSV guide to prepare your own file.")
         st.page_link("src/views/sales.py", label="Explore the active dataset →", icon=":material/dashboard:")
@@ -119,14 +139,16 @@ if uploaded is not None:
                 st.download_button("Download excluded row report", pd.DataFrame(summary["excluded_records"]).to_csv(index=False).encode(), "excluded_rows.csv", "text/csv", key="user_excluded_rows")
             st.dataframe(cleaned.head(30),width="stretch",hide_index=True)
             with st.container(horizontal=True):
-                activate_clicked = st.button("Activate this dataset",type="primary",icon=":material/check:")
+                activate_clicked = st.button("Activate this dataset" if permissions.get("modify") else "Save version for owner review", type="primary", icon=":material/check:")
                 st.download_button("Download cleaned CSV",cleaned.to_csv(index=False).encode(),"baisket_cleaned.csv","text/csv")
             if activate_clicked:
-                save_dataset_version(signed_in_user(), "SALES", uploaded.name, uploaded.getvalue(), cleaned, summary)
-                activate(cleaned,uploaded.name)
-                log_activity(signed_in_user(), "dataset_activation", "sales_dataset", {"source_name": uploaded.name, "quality_score": summary["quality_score"]})
+                saved = save_dataset_version(signed_in_user(), "SALES", uploaded.name, uploaded.getvalue(), cleaned, summary, business_id)
+                if permissions.get("modify"):
+                    activate_business_dataset(signed_in_user(), business_id, saved["dataset_id"], saved["version"])
+                    activate(cleaned, uploaded.name)
+                    log_activity(signed_in_user(), "dataset_activation", f"business:{business_id}:sales_dataset", {"source_name": uploaded.name, "quality_score": summary["quality_score"]})
                 clear_pending()
-                st.session_state["upload_notice"] = "Dataset activated. All screens now use this dataset."
+                st.session_state["upload_notice"] = "Dataset activated for this business." if permissions.get("modify") else "Version saved for the business owner to review and activate."
                 st.rerun()
 
 if is_admin and active_name() != SAMPLE_NAME:

@@ -16,6 +16,8 @@ Capstone project, BS Information Technology (Data Analytics), Pangasinan State U
 | **Recommendations** | Apriori association rules on all orders or within a K-means product cluster; adjustable minimum support, confidence, and lift; bundle and cross-sell suggestions. |
 | **Reports** | Export sales performance, product performance, clustering, market basket, bundle, cross-sell, data-quality, and inventory reports as CSV, Excel workbooks, or PDF. Reports use the active workspace dataset; data-quality exports use a selected saved version. |
 | **Data Upload** | CSV preview, automatic column detection with manual mapping, validation and cleaning summary, cleaned CSV download, and activation for all screens. |
+| **Businesses** | Create shared business workspaces, invite existing User accounts, choose view/upload/modify/member-management permissions, and request Admin approval to delete a business or transfer ownership. |
+| **Admin business monitoring** | Inspect business owners, status, creation times, members, permissions, join times, and review deletion or ownership-transfer requests. |
 
 ## Getting started
 
@@ -59,7 +61,7 @@ Upload a CSV with **one row per product in an order**.
 
 Common header names (for example `order_id`, `invoice`, `qty`, `price`, `order date`) are detected automatically. Exact duplicate lines are removed, and the cleaning summary shows how many rows were removed and why.
 
-Do not upload customer names, contact details, or other personal information. Data is processed in the browser session only and is not saved.
+Do not upload customer names, contact details, or other personal information. Uploaded business data is stored in the local protected `data/private` directory and isolated by business. Members can only access the workspace and actions granted to their account. Keep this directory private and do not commit it.
 
 ## How the analytics work
 
@@ -89,7 +91,7 @@ python -m pytest -q
 
 ## Limitations
 
-- Works on uploaded CSV files; there is no live store connection, user login, or database.
+- Works on uploaded CSV files; there is no live store connection or online commerce integration. Accounts and business workspaces use a local SQLite database.
 - Results depend on data size and quality. Small datasets give less reliable clusters, and rules need enough orders with more than one product.
 - Rules show which products are bought together, not why, and do not guarantee higher sales.
 - Sales analysis only; no inventory or stock management.

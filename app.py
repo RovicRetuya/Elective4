@@ -1,8 +1,8 @@
 """BAISKET application shell."""
 import html
 import streamlit as st
-from src.repository import create_user_account
-from src.state import active_name, authenticate, current_role, display_name, is_authenticated, sign_out, signed_in_user, touch_session, ROLE_ADMIN
+from src.repository import create_user_account, list_user_businesses
+from src.state import active_name, authenticate, current_business_id, current_business_permissions, current_role, display_name, is_authenticated, sign_out, signed_in_user, switch_business, touch_session, ROLE_ADMIN, ROLE_USER
 from src.theme import apply_style
 from src.ui import brand
 
@@ -70,13 +70,23 @@ else:
         st.Page("src/views/products.py", title="Product Analysis", icon=":material/analytics:"),
         st.Page("src/views/basket.py", title="Basket Analysis", icon=":material/hub:"),
         st.Page("src/views/reports.py", title="Reports", icon=":material/description:"),
+        st.Page("src/views/businesses.py", title="Businesses", icon=":material/groups:"),
         st.Page("src/views/upload.py", title="Sales Data", icon=":material/database:"),
         st.Page("src/views/catalog.py", title="Inventory", icon=":material/warehouse:"),
         st.Page("src/views/settings.py", title="Settings", icon=":material/settings:"),
     ]
 page = st.navigation(pages, position="hidden")
+if current_role() == ROLE_USER and page.title not in {"Businesses", "Settings"} and not current_business_permissions().get("view"):
+    st.error("You do not have permission to view this business workspace. Choose another business or contact its owner.")
+    st.stop()
+
+
+def _switch_business_from_nav() -> None:
+    switch_business(int(st.session_state["business_selector"]))
+
+
 with st.container(key="topbar"):
-    logo, navigation, dataset = st.columns([2.4, 6.6, 1.8], vertical_alignment="center", gap="small")
+    logo, navigation, dataset = st.columns([2.1, 6.0, 2.5], vertical_alignment="center", gap="small")
     with logo:
         brand()
     with navigation:
@@ -89,6 +99,14 @@ with st.container(key="topbar"):
     with dataset:
         user_label = "Admin" if current_role() == ROLE_ADMIN else "User"
         st.html(f'<div class="bk-dataset"><span class="bk-dot"></span><div><small>{user_label.upper()} WORKSPACE</small><b>{html.escape(display_name())}</b></div></div>')
+        if current_role() == ROLE_USER:
+            businesses = list_user_businesses(signed_in_user())
+            if businesses:
+                business_labels = {int(item["id"]): item["name"] for item in businesses}
+                active_id = current_business_id()
+                if st.session_state.get("business_selector") not in business_labels or st.session_state.get("business_selector") != active_id:
+                    st.session_state["business_selector"] = active_id
+                st.selectbox("Business", list(business_labels), format_func=business_labels.get, key="business_selector", on_change=_switch_business_from_nav, label_visibility="collapsed")
         if st.button("Sign out", key="sign_out", width="stretch"):
             sign_out()
             st.rerun()
