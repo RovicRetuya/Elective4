@@ -66,13 +66,15 @@ if current_role() == ROLE_ADMIN:
         st.Page("src/views/guide.py", title="Guide", icon=":material/menu_book:"),
     ]
 else:
+    has_active_business = bool(list_user_businesses(signed_in_user()))
+    businesses_page = st.Page("src/views/businesses.py", title="Businesses", icon=":material/groups:", default=not has_active_business)
     pages = [
-        st.Page("src/views/sales.py", title="Sales Overview", icon=":material/dashboard:", default=True),
+        st.Page("src/views/sales.py", title="Sales Overview", icon=":material/dashboard:", default=has_active_business),
         st.Page("src/views/products.py", title="Product Analysis", icon=":material/analytics:"),
         st.Page("src/views/basket.py", title="Basket Analysis", icon=":material/hub:"),
         st.Page("src/views/reports.py", title="Reports", icon=":material/description:"),
         st.Page("src/views/guide.py", title="Guide", icon=":material/menu_book:"),
-        st.Page("src/views/businesses.py", title="Businesses", icon=":material/groups:"),
+        businesses_page,
         st.Page("src/views/upload.py", title="Sales Data", icon=":material/database:"),
         st.Page("src/views/catalog.py", title="Inventory", icon=":material/warehouse:"),
         st.Page("src/views/settings.py", title="Settings", icon=":material/settings:"),
