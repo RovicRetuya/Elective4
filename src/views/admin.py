@@ -240,10 +240,13 @@ with businesses_tab:
     requests = list_business_requests()
     pending_requests = [row for row in requests if row["status"] == "Pending"]
     if requests:
-        st.dataframe(pd.DataFrame(requests), width="stretch", hide_index=True)
+        st.dataframe(pd.DataFrame(requests)[["id", "business_name", "request_type", "requested_by", "target_email", "request_note", "status", "created_at", "reviewed_by", "reviewed_at", "review_note"]], width="stretch", hide_index=True)
     if pending_requests:
         selected_request = st.selectbox("Request to review", [row["id"] for row in pending_requests], format_func=lambda value: next(f"{row['business_name']} · {row['request_type']} · {row['requested_by']}" for row in pending_requests if row["id"] == value), key="admin_business_request")
         request = next(row for row in pending_requests if row["id"] == selected_request)
+        if request["request_type"] == "DELETE":
+            st.markdown("**Owner's deletion reason**")
+            st.info(request["request_note"] or "No reason was provided.")
         review_note = st.text_input("Review note", key="admin_business_request_note")
         if request["request_type"] == "DELETE":
             confirm_delete = st.checkbox("Confirm permanent removal of this business's uploaded data and member access.", key="admin_business_delete_confirm")

@@ -175,6 +175,9 @@ def _connect():
     rule_columns = {row["name"] for row in connection.execute("PRAGMA table_info(compatibility_rules)")}
     if "business_id" not in rule_columns:
         connection.execute("ALTER TABLE compatibility_rules ADD COLUMN business_id INTEGER REFERENCES businesses(id)")
+    request_columns = {row["name"] for row in connection.execute("PRAGMA table_info(business_requests)")}
+    if "request_note" not in request_columns:
+        connection.execute("ALTER TABLE business_requests ADD COLUMN request_note TEXT NOT NULL DEFAULT ''")
     admin = connection.execute("SELECT email FROM accounts WHERE role='Admin'").fetchone()
     if admin is None:
         connection.execute(
@@ -419,11 +422,14 @@ def remove_business_member(actor: str, business_id: int, email: str) -> None:
     log_activity(actor, "business_member_removed", f"business:{business_id}", {"member": email})
 
 
-def request_business_action(actor: str, business_id: int, request_type: str, target_email: str = "") -> None:
+def request_business_action(actor: str, business_id: int, request_type: str, target_email: str = "", reason: str = "") -> None:
     actor = (actor or "").strip().casefold()
     target_email = (target_email or "").strip().casefold() or None
+    reason = " ".join((reason or "").strip().split())
     if request_type not in {"DELETE", "TRANSFER_OWNERSHIP"}:
         raise ValueError("Unknown business request.")
+    if request_type == "DELETE" and (len(reason) < 5 or len(reason) > 1000):
+        raise ValueError("Explain the deletion request in 5 to 1,000 characters.")
     with _connect() as connection:
         business = connection.execute("SELECT owner_email,status FROM businesses WHERE id=?", (int(business_id),)).fetchone()
         if not business or business["owner_email"] != actor or business["status"] != "ACTIVE":
@@ -433,7 +439,7 @@ def request_business_action(actor: str, business_id: int, request_type: str, tar
         if request_type == "TRANSFER_OWNERSHIP":
             if not target_email or target_email == actor or not connection.execute("SELECT 1 FROM business_memberships WHERE business_id=? AND email=? AND active=1", (int(business_id), target_email)).fetchone():
                 raise ValueError("Choose another active member of this business as the new owner.")
-        connection.execute("INSERT INTO business_requests(business_id,request_type,requested_by,target_email,created_at) VALUES(?,?,?,?,?)", (int(business_id), request_type, actor, target_email, datetime.now(timezone.utc).isoformat()))
+        connection.execute("INSERT INTO business_requests(business_id,request_type,requested_by,target_email,request_note,created_at) VALUES(?,?,?,?,?,?)", (int(business_id), request_type, actor, target_email, reason, datetime.now(timezone.utc).isoformat()))
     log_activity(actor, "business_admin_request", f"business:{business_id}", {"request_type": request_type, "target_email": target_email})
 
 
@@ -449,7 +455,7 @@ def list_admin_businesses() -> list[dict]:
 
 def list_business_requests(requested_by: str | None = None) -> list[dict]:
     with _connect() as connection:
-        query = "SELECT r.id,r.business_id,b.name AS business_name,r.request_type,r.requested_by,r.target_email,r.status,r.created_at,r.reviewed_by,r.reviewed_at,r.review_note FROM business_requests r JOIN businesses b ON b.id=r.business_id"
+        query = "SELECT r.id,r.business_id,b.name AS business_name,r.request_type,r.requested_by,r.target_email,r.request_note,r.status,r.created_at,r.reviewed_by,r.reviewed_at,r.review_note FROM business_requests r JOIN businesses b ON b.id=r.business_id"
         if requested_by:
             rows = connection.execute(query + " WHERE r.requested_by=? ORDER BY r.created_at DESC", ((requested_by or "").strip().casefold(),)).fetchall()
         else:

@@ -148,15 +148,17 @@ if is_owner and permissions.get("view"):
     st.subheader("Requests that need Admin review", anchor=False)
     own_requests = [row for row in list_business_requests(owner) if row["business_id"] == current_id]
     if own_requests:
-        st.dataframe(pd.DataFrame(own_requests)[["request_type", "target_email", "status", "created_at", "reviewed_by", "reviewed_at", "review_note"]], hide_index=True, width="stretch")
+        st.dataframe(pd.DataFrame(own_requests)[["request_type", "target_email", "request_note", "status", "created_at", "reviewed_by", "reviewed_at", "review_note"]], hide_index=True, width="stretch")
     else:
         st.caption("No admin requests submitted for this business.")
     with st.expander("Request business deletion"):
         st.warning("The business remains available until an Admin approves the request. Approval permanently removes its uploaded dataset files and disables member access.")
+        deletion_reason = st.text_area("Reason for deletion", max_chars=1000, key=f"biz_delete_reason_{current_id}", placeholder="Tell the Admin why this business should be deleted.")
         confirm_delete = st.checkbox("I am the owner and want Admin to review deleting this business.", key=f"biz_delete_confirm_{current_id}")
-        if st.button("Submit deletion request", disabled=not confirm_delete, key=f"biz_delete_request_{current_id}"):
+        reason_ready = 5 <= len(deletion_reason.strip()) <= 1000
+        if st.button("Submit deletion request", disabled=not (confirm_delete and reason_ready), key=f"biz_delete_request_{current_id}"):
             try:
-                request_business_action(owner, current_id, "DELETE")
+                request_business_action(owner, current_id, "DELETE", reason=deletion_reason)
                 st.success("Deletion request sent to the Admin.")
                 st.rerun()
             except ValueError as error:
