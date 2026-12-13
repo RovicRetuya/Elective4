@@ -2,33 +2,58 @@ import html
 import streamlit as st
 
 from src.analytics import association_rules, baskets
-from src.repository import get_model_configurations
-from src.state import active_name, active_sales, recall, remember
+from src.repository import get_model_configurations, get_user_model_preferences, log_activity, save_user_model_preferences
+from src.state import ROLE_USER, active_name, active_sales, current_role, recall, remember, signed_in_user
 from src.ui import explainer, page_header
 
 page_header("Market Basket Analysis", "See what customers buy together and what bundles you could try.")
 explainer("Bundle ideas for your shop", "We turn repeated customer purchases into simple ideas. Check compatibility, margins, and stock before acting on them.", "*")
+
+
+def _reset_apriori_preferences(owner: str, scope: str) -> None:
+    save_user_model_preferences(owner, "apriori", None)
+    for key in (f"rules_support_{scope}", f"rules_confidence_{scope}", f"rules_lift_{scope}", f"rules_max_length_{scope}", f"saved_rules_support_{scope}", f"saved_rules_confidence_{scope}", f"saved_rules_lift_{scope}", f"saved_rules_max_length_{scope}"):
+        st.session_state.pop(key, None)
+
+
 sales = active_sales()
 apriori_defaults = get_model_configurations()["apriori"]
+owner = signed_in_user()
+scope = owner or "guest"
+personal_apriori = get_user_model_preferences(owner)["apriori"] if current_role() == ROLE_USER else {}
+support_default = round(personal_apriori.get("min_support", apriori_defaults["min_support"]) * 100)
+confidence_default = round(personal_apriori.get("min_confidence", apriori_defaults["min_confidence"]) * 100)
+lift_default = personal_apriori.get("min_lift", apriori_defaults["min_lift"])
+max_length_default = personal_apriori.get("max_itemset_length", apriori_defaults["max_itemset_length"])
 
 with st.expander("Analysis settings"):
-    support = st.slider("How common? Minimum support (%)", 1, 100, recall("rules_support", round(apriori_defaults["min_support"] * 100)), key="rules_support") / 100
-    confidence = st.slider("How often together? Minimum confidence (%)", 1, 100, recall("rules_confidence", round(apriori_defaults["min_confidence"] * 100)), key="rules_confidence") / 100
-    lift = st.number_input("Minimum association strength", min_value=1.0, value=recall("rules_lift", apriori_defaults["min_lift"]), step=0.1, key="rules_lift")
-    remember("rules_support", round(support * 100))
-    remember("rules_confidence", round(confidence * 100))
-    remember("rules_lift", lift)
+    support_key, confidence_key, lift_key, length_key = (f"{key}_{scope}" for key in ("rules_support", "rules_confidence", "rules_lift", "rules_max_length"))
+    support = st.slider("How common? Minimum support (%)", 1, 100, recall(f"rules_support_{scope}", support_default), key=support_key) / 100
+    confidence = st.slider("How often together? Minimum confidence (%)", 1, 100, recall(f"rules_confidence_{scope}", confidence_default), key=confidence_key) / 100
+    lift = st.number_input("Minimum association strength", min_value=1.0, max_value=100.0, value=float(recall(f"rules_lift_{scope}", lift_default)), step=0.1, key=lift_key)
+    max_itemset_length = st.slider("Maximum products in a bundle", 2, 20, int(recall(f"rules_max_length_{scope}", max_length_default)), key=length_key)
+    remember(f"rules_support_{scope}", round(support * 100))
+    remember(f"rules_confidence_{scope}", round(confidence * 100))
+    remember(f"rules_lift_{scope}", lift)
+    remember(f"rules_max_length_{scope}", max_itemset_length)
     st.caption("Higher settings show fewer, stronger patterns. These results describe past purchases; they do not guarantee future sales.")
+    if current_role() == ROLE_USER:
+        if st.button("Save these as my defaults", key=f"save_apriori_{scope}"):
+            save_user_model_preferences(owner, "apriori", {"min_support": support, "min_confidence": confidence, "min_lift": lift, "max_itemset_length": max_itemset_length})
+            st.success("Your Apriori defaults are saved to your account.")
+        if personal_apriori:
+            st.button("Reset to admin defaults", key=f"reset_apriori_{scope}", on_click=_reset_apriori_preferences, args=(owner, scope))
 
 clicked = st.button("Run or refresh recommendations", type="primary", key="run_basket")
-signature = (active_name(), support, confidence, lift)
+signature = (active_name(), support, confidence, lift, int(max_itemset_length))
 if clicked or "basket_result" not in st.session_state:
     orders = baskets(sales)
     if len(orders) < 2:
         st.info("Upload sales history with at least two orders to see bundle recommendations.")
         st.stop()
     try:
-        rules = association_rules(sales, support, confidence, lift)
+        rules = association_rules(sales, support, confidence, lift, max_itemset_length=signature[4])
+        log_activity(st.session_state.get("signed_in_user", "unknown"), "model_execution", "apriori", {"orders": len(orders), "support": support, "confidence": confidence, "lift": lift, "max_itemset_length": max_itemset_length})
         st.session_state["basket_result"] = {"signature": signature, "rules": rules, "orders": orders}
     except (ValueError, MemoryError) as error:
         st.error(f"Analysis could not finish. Try higher settings. {error}")

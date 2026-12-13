@@ -2,9 +2,10 @@
 import streamlit as st
 import pandas as pd
 import time
+from pathlib import Path
 
 from src.sample_data import load_olist_sales, load_sales
-from src.repository import authenticate_account, log_activity
+from src.repository import account_authorization, active_system_dataset, authenticate_account, log_activity
 
 SAMPLE_NAME = "Built-in sample"
 DEFAULT_NAME = "Olist Brazilian e-commerce dataset"
@@ -57,6 +58,8 @@ def display_name() -> str:
 
 
 def sign_out() -> None:
+    if is_authenticated():
+        log_activity(signed_in_user(), "logout", "account")
     for key in ("authenticated", "signed_in_user", "display_name", "workspace_role", "session_started_at", "last_activity_at", "basket_result", "focused_rule", "active_sales", "active_dataset_name", "active_inventory", "active_inventory_name"):
         st.session_state.pop(key, None)
 
@@ -65,6 +68,11 @@ def touch_session() -> bool:
     """Refresh activity and expire inactive sessions after the configured TTL."""
     if not is_authenticated():
         return True
+    authorization = account_authorization(signed_in_user())
+    if not authorization or not authorization["active"] or authorization["role"] != current_role():
+        sign_out()
+        st.session_state["session_expired_notice"] = "Your account access changed. Please sign in again."
+        return False
     now = time.time()
     last = float(st.session_state.get("last_activity_at", now))
     if now - last > SESSION_TTL_SECONDS:
@@ -78,7 +86,17 @@ def touch_session() -> bool:
 def active_sales():
     """Return the active dataset; users start empty until they upload sales."""
     if "active_sales" not in st.session_state:
-        use_default() if current_role() == ROLE_ADMIN else activate(empty_sales(), EMPTY_NAME)
+        if current_role() == ROLE_ADMIN:
+            system_dataset = active_system_dataset("SALES")
+            if system_dataset and Path(system_dataset["cleaned_path"]).is_file():
+                data = pd.read_csv(system_dataset["cleaned_path"], parse_dates=["sales_date"])
+                if "revenue" not in data:
+                    data["revenue"] = pd.to_numeric(data["quantity"], errors="coerce") * pd.to_numeric(data["unit_price"], errors="coerce")
+                activate(data, f"System: {system_dataset['name']} v{system_dataset['active_version']}")
+            else:
+                activate(empty_sales(), "No active system dataset")
+        else:
+            activate(empty_sales(), EMPTY_NAME)
     return st.session_state["active_sales"].copy()
 
 
@@ -91,6 +109,11 @@ def empty_sales():
 
 def active_inventory():
     """Return the active catalog for this authenticated workspace session."""
+    if "active_inventory" not in st.session_state and current_role() == ROLE_ADMIN:
+        system_dataset = active_system_dataset("INVENTORY")
+        if system_dataset and Path(system_dataset["cleaned_path"]).is_file():
+            st.session_state["active_inventory"] = pd.read_csv(system_dataset["cleaned_path"])
+            st.session_state["active_inventory_name"] = f"System: {system_dataset['name']} v{system_dataset['active_version']}"
     return st.session_state.get("active_inventory", _empty_inventory()).copy()
 
 
@@ -130,11 +153,7 @@ def use_sample() -> None:
 
 
 def use_default() -> None:
-    try:
-        activate(load_olist_sales(), DEFAULT_NAME)
-    except FileNotFoundError:
-        # Keep fresh clones usable without publishing the user-provided Olist data.
-        use_sample()
+    activate(load_olist_sales(), DEFAULT_NAME)
 
 
 def remember(key: str, value):

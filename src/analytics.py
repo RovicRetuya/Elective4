@@ -29,6 +29,8 @@ ALIASES = {
     "quantity": ["quantity", "qty", "units", "unit count"],
     "unit_price": ["unit price", "price", "selling price", "unitprice"],
     "sales_date": ["sales date", "date", "order date", "invoice date", "invoicedate"],
+    "discount": ["line discount", "discount", "discount amount"],
+    "shipping": ["line shipping", "shipping", "freight", "freight value"],
 }
 INVENTORY_ALIASES = {
     "product_id": ["product id", "sku", "item id", "stockcode", "stock code"],
@@ -97,7 +99,7 @@ def _clean_text(series: pd.Series) -> pd.Series:
     return text.mask(text.eq(""))
 
 
-def prepare_sales(raw: pd.DataFrame, mapping: dict | None = None):
+def prepare_sales(raw: pd.DataFrame, mapping: dict | None = None, duplicate_policy: str = "Remove exact duplicates", financial_policy: str = "Gross (quantity × price)", required_fields: list[str] | None = None, date_policy: str = "Keep missing dates as unknown"):
     """Map, validate and clean uploaded rows.
 
     Returns ``(clean_sales, summary)``. Rows without a valid date are kept
@@ -107,7 +109,11 @@ def prepare_sales(raw: pd.DataFrame, mapping: dict | None = None):
     if raw is None or raw.empty:
         raise ValueError("The CSV has no data rows.")
     mapping = {k: v for k, v in (detect_columns(raw.columns) if mapping is None else mapping).items() if v}
-    missing = [f for f in REQUIRED if f not in mapping]
+    required_fields = list(dict.fromkeys([*REQUIRED, *(required_fields or [])]))
+    unknown_required = [field for field in required_fields if field not in FIELDS]
+    if unknown_required:
+        raise ValueError(f"Unknown required fields: {', '.join(unknown_required)}.")
+    missing = [f for f in required_fields if f not in mapping]
     if missing:
         names = ", ".join(f.replace("_", " ") for f in missing)
         raise ValueError(f"Map the required fields before cleaning: {names}.")
@@ -120,6 +126,7 @@ def prepare_sales(raw: pd.DataFrame, mapping: dict | None = None):
     df = pd.DataFrame(index=raw.index)
     for field in FIELDS:
         df[field] = raw[mapping[field]] if field in mapping else pd.NA
+    configured_required_missing = {field: _clean_text(df[field]).isna() for field in required_fields if field not in REQUIRED}
 
     df["transaction_id"] = _clean_text(df["transaction_id"])
     df["product_name"] = _clean_text(df["product_name"])
@@ -128,7 +135,12 @@ def prepare_sales(raw: pd.DataFrame, mapping: dict | None = None):
     df["quantity"] = pd.to_numeric(df["quantity"], errors="coerce")
     prices = df["unit_price"].astype("string").str.replace(r"[₱$,\s]|PHP", "", regex=True)
     df["unit_price"] = pd.to_numeric(prices, errors="coerce")
+    for field in ("discount", "shipping"):
+        amounts = df[field].astype("string").str.replace(r"[â‚±$€ ,\s]|PHP", "", regex=True)
+        df[field] = pd.to_numeric(amounts, errors="coerce")
     df["sales_date"] = pd.to_datetime(df["sales_date"], errors="coerce", format="mixed").dt.normalize()
+    if date_policy not in {"Keep missing dates as unknown", "Exclude rows with missing or invalid dates"}:
+        raise ValueError("Unknown date handling policy.")
 
     input_rows = len(df)
     invalid = (
@@ -140,29 +152,86 @@ def prepare_sales(raw: pd.DataFrame, mapping: dict | None = None):
         | ~np.isfinite(df["unit_price"].astype(float))
         | ~np.isfinite((df["quantity"] * df["unit_price"]).astype(float))
     )
+    for field in required_fields:
+        if field not in REQUIRED:
+            invalid |= configured_required_missing[field]
+    if date_policy == "Exclude rows with missing or invalid dates":
+        invalid |= df["sales_date"].isna()
+    if financial_policy not in {"Gross (quantity × price)", "Net of line discount", "Net plus line shipping"}:
+        raise ValueError("Unknown financial calculation policy.")
+    if financial_policy != "Gross (quantity × price)":
+        for field in (("discount",) if financial_policy == "Net of line discount" else ("discount", "shipping")):
+            invalid |= df[field].notna() & (~np.isfinite(df[field].astype(float)) | df[field].lt(0))
+    candidate_revenue = df["quantity"] * df["unit_price"]
+    if financial_policy == "Net of line discount":
+        candidate_revenue = candidate_revenue - df["discount"].fillna(0)
+    elif financial_policy == "Net plus line shipping":
+        candidate_revenue = candidate_revenue - df["discount"].fillna(0) + df["shipping"].fillna(0)
+    if financial_policy != "Gross (quantity × price)":
+        invalid |= ~np.isfinite(candidate_revenue.astype(float)) | candidate_revenue.lt(0)
     key = ["transaction_id", "product_id", "quantity", "unit_price", "sales_date"]
     duplicate = df.duplicated(subset=key, keep="first") & ~invalid
+    if duplicate_policy not in {"Remove exact duplicates", "Retain exact duplicates for review"}:
+        raise ValueError("Unknown duplicate handling policy.")
+    duplicate_removed = duplicate if duplicate_policy == "Remove exact duplicates" else pd.Series(False, index=df.index)
+    missing_required_cells = int(sum(_clean_text(raw[mapping[field]]).isna().sum() for field in required_fields))
+    quality_validity = max(0.0, 1.0 - (int(invalid.sum()) + int(duplicate_removed.sum())) / max(len(df), 1))
+    quality_completeness = max(0.0, 1.0 - missing_required_cells / max(len(df) * len(required_fields), 1))
+    quality_score = round(100 * (0.7 * quality_validity + 0.3 * quality_completeness), 2)
+    reason_rows = []
+    for index in df.index[invalid | duplicate_removed]:
+        reasons = []
+        row = df.loc[index]
+        if pd.isna(row["transaction_id"]): reasons.append("missing transaction ID")
+        if pd.isna(row["product_name"]): reasons.append("missing product name")
+        if date_policy == "Exclude rows with missing or invalid dates" and pd.isna(row["sales_date"]): reasons.append("missing or invalid sales date")
+        if pd.isna(row["quantity"]) or not np.isfinite(float(row["quantity"])) or row["quantity"] <= 0: reasons.append("invalid quantity")
+        if pd.isna(row["unit_price"]) or not np.isfinite(float(row["unit_price"])) or row["unit_price"] <= 0: reasons.append("invalid unit price")
+        if financial_policy != "Gross (quantity × price)" and pd.notna(row["discount"]) and (not np.isfinite(float(row["discount"])) or row["discount"] < 0): reasons.append("invalid line discount")
+        if financial_policy == "Net plus line shipping" and pd.notna(row["shipping"]) and (not np.isfinite(float(row["shipping"])) or row["shipping"] < 0): reasons.append("invalid line shipping")
+        if not np.isfinite(float(candidate_revenue.loc[index])) or candidate_revenue.loc[index] < 0: reasons.append("invalid calculated revenue")
+        if duplicate_removed.loc[index]: reasons.append("exact duplicate")
+        reason_rows.append({"source_row": int(index) + 2, "reasons": ", ".join(reasons)})
 
-    df = df.loc[~invalid & ~duplicate].copy()
+    df = df.loc[~invalid & ~duplicate_removed].copy()
     df["quantity"] = df["quantity"].astype(float)
     df["unit_price"] = df["unit_price"].astype(float)
-    df["revenue"] = df["quantity"] * df["unit_price"]
+    df["gross_revenue"] = df["quantity"] * df["unit_price"]
+    df["revenue"] = df["gross_revenue"]
+    if financial_policy == "Net of line discount":
+        df["revenue"] = df["gross_revenue"] - df["discount"].fillna(0)
+    elif financial_policy == "Net plus line shipping":
+        df["revenue"] = df["gross_revenue"] - df["discount"].fillna(0) + df["shipping"].fillna(0)
     for column in ["transaction_id", "product_name", "product_id", "category"]:
         df[column] = df[column].astype(str)
 
     summary = {
         "input_rows": input_rows,
         "invalid_rows_removed": int(invalid.sum()),
-        "duplicates_removed": int(duplicate.sum()),
+        "duplicates_found": int(duplicate.sum()),
+        "duplicates_removed": int(duplicate_removed.sum()),
         "retained_rows": len(df),
         "rows_without_date": int(df["sales_date"].isna().sum()),
+        "missing_required_cells": missing_required_cells,
+        "quality_score": quality_score,
+        "quality_formula": "Q = 100 × (0.7 × validity + 0.3 × required-field completeness)",
+        "required_fields": required_fields,
+        "mapping": {field: str(column) for field, column in mapping.items()},
+        "duplicate_policy": duplicate_policy,
+        "financial_policy": financial_policy,
+        "date_policy": date_policy,
+        "excluded_records": reason_rows,
+        "warnings": [
+            *([f"{int((~invalid & df['sales_date'].isna()).sum())} retained rows have no usable sales date."] if date_policy == "Keep missing dates as unknown" and (~invalid & df["sales_date"].isna()).any() else []),
+            *([f"{int(duplicate.sum())} duplicate rows were found and retained for review."] if duplicate_policy == "Retain exact duplicates for review" and duplicate.any() else []),
+        ],
     }
     if df.empty:
         raise ValueError("No valid rows remain after cleaning. Check the column mapping and values.")
     return df.reset_index(drop=True), summary
 
 
-def prepare_inventory(raw: pd.DataFrame, mapping: dict | None = None):
+def prepare_inventory(raw: pd.DataFrame, mapping: dict | None = None, duplicate_policy: str = "Remove exact duplicates"):
     """Map and validate a product catalog while preserving optional attributes."""
     if raw is None or raw.empty:
         raise ValueError("The inventory file has no data rows.")
@@ -188,22 +257,69 @@ def prepare_inventory(raw: pd.DataFrame, mapping: dict | None = None):
     for field in ["selling_price", "cost_price", "stock_quantity", "voltage"]:
         invalid |= df[field].notna() & (~np.isfinite(df[field].astype(float)) | df[field].lt(0))
     duplicate = df.duplicated("product_id", keep="first") & ~invalid
-    df = df.loc[~invalid & ~duplicate].copy()
+    if duplicate_policy not in {"Remove exact duplicates", "Retain exact duplicates for review"}:
+        raise ValueError("Unknown duplicate handling policy.")
+    duplicate_removed = duplicate if duplicate_policy == "Remove exact duplicates" else pd.Series(False, index=df.index)
+    excluded_inventory = []
+    for index in raw.index[invalid | duplicate_removed]:
+        reasons = []
+        source_row = df.loc[index]
+        if pd.isna(source_row["product_id"]) or pd.isna(source_row["product_name"]):
+            reasons.append("missing product identifier or name")
+        for field in ["selling_price", "cost_price", "stock_quantity", "voltage"]:
+            value = df.loc[index, field]
+            if pd.notna(value) and (not np.isfinite(float(value)) or value < 0):
+                reasons.append(f"invalid {field.replace('_', ' ')}")
+        if duplicate_removed.loc[index]:
+            reasons.append("duplicate product identifier")
+        excluded_inventory.append({"source_row": int(index) + 2, "reason": ", ".join(reasons)})
+    df = df.loc[~invalid & ~duplicate_removed].copy()
     for field in ["product_id", "product_name"]:
         df[field] = df[field].astype(str)
     summary = {
         "input_rows": len(raw),
         "invalid_rows_removed": int(invalid.sum()),
-        "duplicates_removed": int(duplicate.sum()),
+        "duplicates_found": int(duplicate.sum()),
+        "duplicates_removed": int(duplicate_removed.sum()),
         "retained_rows": len(df),
         "missing_specifications": int(df[["device_type", "connector_type", "compatibility_model", "voltage", "operating_system"]].isna().all(axis=1).sum()),
+        "quality_score": round(100 * max(0.0, 1.0 - (int(invalid.sum()) + int(duplicate_removed.sum())) / max(len(raw), 1)), 2),
+        "mapping": {field: str(column) for field, column in mapping.items()},
+        "duplicate_policy": duplicate_policy,
+        "excluded_records": excluded_inventory,
+        "warnings": [f"{int(duplicate.sum())} duplicate product identifiers were found and retained for review."] if duplicate_policy == "Retain exact duplicates for review" and duplicate.any() else [],
     }
     if df.empty:
         raise ValueError("No valid inventory rows remain after cleaning.")
     return df.reset_index(drop=True), summary
 
 
-def compatibility_check(inventory: pd.DataFrame, first_id: str, second_id: str) -> dict:
+def product_match_report(sales: pd.DataFrame, inventory: pd.DataFrame) -> dict:
+    """Report product identifiers present in sales but absent from the catalog."""
+    if sales.empty:
+        return {"sales_products": 0, "catalog_products": int(inventory["product_id"].nunique()) if not inventory.empty else 0, "matched_products": 0, "unmatched_products": []}
+    sale_products = set(sales["product_id"].dropna().astype(str))
+    catalog_products = set(inventory["product_id"].dropna().astype(str)) if not inventory.empty else set()
+    unmatched = sorted(sale_products - catalog_products) if catalog_products else []
+    return {
+        "sales_products": len(sale_products),
+        "catalog_products": len(catalog_products),
+        "matched_products": len(sale_products & catalog_products),
+        "unmatched_products": unmatched,
+        "matching_status": "No catalog uploaded" if not catalog_products else "Reviewed",
+    }
+
+
+COMPATIBILITY_ATTRIBUTES = {
+    "connector_type": "connector",
+    "voltage": "voltage",
+    "operating_system": "operating system",
+    "device_type": "device type",
+    "compatibility_model": "compatible model",
+}
+
+
+def compatibility_check(inventory: pd.DataFrame, first_id: str, second_id: str, require_all_known: bool = False, attributes: list[str] | None = None) -> dict:
     """Evaluate supplied catalog specifications only; never infer compatibility from sales."""
     rows = inventory[inventory["product_id"].isin([first_id, second_id])]
     if len(rows) != 2 or first_id == second_id:
@@ -211,7 +327,8 @@ def compatibility_check(inventory: pd.DataFrame, first_id: str, second_id: str) 
     left = rows.loc[rows["product_id"].eq(first_id)].iloc[0]
     right = rows.loc[rows["product_id"].eq(second_id)].iloc[0]
     conflicts = []
-    comparisons = [("connector_type", "connector"), ("voltage", "voltage"), ("operating_system", "operating system")]
+    selected_attributes = attributes or ["connector_type", "voltage", "operating_system"]
+    comparisons = [(field, COMPATIBILITY_ATTRIBUTES[field]) for field in selected_attributes if field in COMPATIBILITY_ATTRIBUTES]
     for field, label in comparisons:
         a, b = left.get(field), right.get(field)
         if pd.notna(a) and pd.notna(b) and str(a).casefold() != str(b).casefold():
@@ -220,7 +337,7 @@ def compatibility_check(inventory: pd.DataFrame, first_id: str, second_id: str) 
     if conflicts:
         status = "Incompatible"
         explanation = "Conflicting supplied specifications: " + "; ".join(conflicts)
-    elif not known:
+    elif not known or (require_all_known and known < len(comparisons)):
         status = "Unknown"
         explanation = "Insufficient supplied technical specifications to establish compatibility."
     else:
@@ -361,7 +478,7 @@ def max_clusters(n_products: int, cap: int = 8) -> int:
     return min(cap, n_products - 1)
 
 
-def cluster_products(sales, algorithm="K-means", n_clusters=3, eps=1.0, min_samples=2):
+def cluster_products(sales, algorithm="K-means", n_clusters=3, eps=1.0, min_samples=2, seed=42):
     """Cluster products by sales behavior.
 
     Returns ``(members, profiles, scores)``: one row per product with its
@@ -373,7 +490,7 @@ def cluster_products(sales, algorithm="K-means", n_clusters=3, eps=1.0, min_samp
         k = int(n_clusters)
         if not 2 <= k <= len(table) - 1:
             raise ValueError(f"Choose a cluster count from 2 to {len(table) - 1}.")
-        labels = KMeans(n_clusters=k, random_state=42, n_init=10).fit_predict(scaled)
+        labels = KMeans(n_clusters=k, random_state=int(seed), n_init=10).fit_predict(scaled)
     elif algorithm == "DBSCAN":
         labels = DBSCAN(eps=float(eps), min_samples=int(min_samples)).fit_predict(scaled)
     else:
@@ -395,7 +512,7 @@ def cluster_products(sales, algorithm="K-means", n_clusters=3, eps=1.0, min_samp
     return members, profiles, scores
 
 
-def elbow_table(sales: pd.DataFrame, k_values=None) -> pd.DataFrame:
+def elbow_table(sales: pd.DataFrame, k_values=None, seed: int = 42) -> pd.DataFrame:
     """Inertia and silhouette score for each K-means cluster count (elbow method)."""
     table, scaled, _ = clustering_features(sales)
     upper = max_clusters(len(table))
@@ -404,7 +521,7 @@ def elbow_table(sales: pd.DataFrame, k_values=None) -> pd.DataFrame:
     for k in k_values:
         if not 2 <= k <= len(table) - 1:
             continue
-        model = KMeans(n_clusters=k, random_state=42, n_init=10).fit(scaled)
+        model = KMeans(n_clusters=k, random_state=int(seed), n_init=10).fit(scaled)
         rows.append({
             "k": k,
             "inertia": float(model.inertia_),
@@ -436,7 +553,7 @@ def baskets(sales: pd.DataFrame, products=None) -> list[list[str]]:
 
 
 def association_rules(sales, min_support=0.05, min_confidence=0.3, min_lift=1.0,
-                      cluster_members=None, cluster=None) -> pd.DataFrame:
+                      cluster_members=None, cluster=None, max_itemset_length=None) -> pd.DataFrame:
     """Mine Apriori rules from order baskets.
 
     When ``cluster`` is given, baskets keep only products in that cluster and
@@ -459,7 +576,7 @@ def association_rules(sales, min_support=0.05, min_confidence=0.3, min_lift=1.0,
 
     encoder = TransactionEncoder()
     encoded = pd.DataFrame(encoder.fit(order_baskets).transform(order_baskets), columns=encoder.columns_)
-    itemsets = apriori(encoded, min_support=max(float(min_support), 1 / n), use_colnames=True, low_memory=True)
+    itemsets = apriori(encoded, min_support=max(float(min_support), 1 / n), use_colnames=True, low_memory=True, max_len=max_itemset_length)
     if itemsets.empty or itemsets["itemsets"].map(len).max() < 2:
         return empty
     rules = mine_rules(itemsets, num_itemsets=n, metric="confidence", min_threshold=float(min_confidence))

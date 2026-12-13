@@ -2,7 +2,7 @@
 
 **An Intelligent Product Bundling and Cross-Selling Decision Support System for Small Online Businesses Using Market Basket Analysis**
 
-BAISKET is a Streamlit web application that helps small online shops review their sales, group products by sales behavior, and find products that customers buy together. It runs locally on a built-in synthetic sample dataset or on sales data that you upload. The optional prepared Olist dataset is local-only and is not included in Git.
+BAISKET is a Streamlit web application that helps small online shops review their sales, group products by sales behavior, and find products that customers buy together. It runs locally on a built-in sample dataset or on a sales CSV that you upload.
 
 Capstone project, BS Information Technology (Data Analytics), Pangasinan State University – Urdaneta City Campus.
 
@@ -14,6 +14,7 @@ Capstone project, BS Information Technology (Data Analytics), Pangasinan State U
 | **Product Analysis** | Product rankings by revenue or units, product details, and slow movers (≤ 5 units in the period, or ≥ 30 days since the last sale). |
 | **Clustering** | K-means (adjustable k) or DBSCAN (adjustable epsilon and minimum samples) on standardized product features; cluster map, profiles, members, silhouette score, Davies–Bouldin index, and an elbow chart for choosing k. |
 | **Recommendations** | Apriori association rules on all orders or within a K-means product cluster; adjustable minimum support, confidence, and lift; bundle and cross-sell suggestions. |
+| **Reports** | Export sales performance, product performance, clustering, market basket, bundle, cross-sell, data-quality, and inventory reports as CSV, Excel workbooks, or PDF. Reports use the active workspace dataset; data-quality exports use a selected saved version. |
 | **Data Upload** | CSV preview, automatic column detection with manual mapping, validation and cleaning summary, cleaned CSV download, and activation for all screens. |
 
 ## Getting started
@@ -37,8 +38,6 @@ python3 -m venv .venv
 ```
 
 Open <http://127.0.0.1:8501>. Stop the server with Ctrl+C.
-
-On a fresh clone, the Admin workspace uses the built-in synthetic sample unless `data/olist_sales.csv` has been prepared locally. To prepare that optional Olist file, place the four required Olist CSVs in `C:\Users\<your-user>\Downloads` and update the source path in `scripts/build_olist.py` if needed. Run the script from the project folder. Uploaded files and private database records are stored locally and excluded from Git.
 
 ## Design
 

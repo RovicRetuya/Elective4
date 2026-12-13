@@ -62,12 +62,14 @@ if current_role() == ROLE_ADMIN:
         st.Page("src/views/products.py", title="Product Analysis", icon=":material/analytics:"),
         st.Page("src/views/clustering.py", title="Clustering", icon=":material/scatter_plot:"),
         st.Page("src/views/basket.py", title="Basket Analysis", icon=":material/hub:"),
+        st.Page("src/views/reports.py", title="Reports", icon=":material/description:"),
     ]
 else:
     pages = [
         st.Page("src/views/sales.py", title="Sales Overview", icon=":material/dashboard:", default=True),
         st.Page("src/views/products.py", title="Product Analysis", icon=":material/analytics:"),
         st.Page("src/views/basket.py", title="Basket Analysis", icon=":material/hub:"),
+        st.Page("src/views/reports.py", title="Reports", icon=":material/description:"),
         st.Page("src/views/upload.py", title="Sales Data", icon=":material/database:"),
         st.Page("src/views/catalog.py", title="Inventory", icon=":material/warehouse:"),
         st.Page("src/views/settings.py", title="Settings", icon=":material/settings:"),

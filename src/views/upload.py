@@ -1,9 +1,9 @@
 import io
 import pandas as pd
 import streamlit as st
-from src.analytics import FIELDS, REQUIRED, detect_columns, prepare_sales
-from src.repository import list_dataset_versions, save_dataset_version
-from src.state import ROLE_ADMIN, SAMPLE_NAME, activate, active_name, current_role, signed_in_user, use_sample
+from src.analytics import FIELDS, REQUIRED, detect_columns, prepare_sales, product_match_report
+from src.repository import get_model_configurations, list_dataset_versions, list_user_dataset_guides, log_activity, save_dataset_version
+from src.state import ROLE_ADMIN, SAMPLE_NAME, activate, active_inventory, active_name, current_role, signed_in_user, use_sample
 from src.ui import page_header
 
 NOT_MAPPED = "— Not mapped —"
@@ -19,6 +19,17 @@ with st.expander("Dataset version history"):
         st.dataframe(history, width="stretch", hide_index=True)
     else:
         st.caption("No persistent uploads recorded for this account yet.")
+
+with st.expander("CSV examples and templates"):
+    st.caption("Download an example to see the expected columns. Example data is not added to your analysis unless you upload it yourself.")
+    st.download_button("Download sales CSV template", pd.DataFrame(columns=["transaction_id", "product_id", "product_name", "category", "quantity", "unit_price", "sales_date"]).to_csv(index=False).encode(), "sales_template.csv", "text/csv")
+    st.download_button("Download two order sample", pd.DataFrame([
+        {"transaction_id": "ORDER-001", "product_id": "SKU-A", "product_name": "Example cable", "category": "Accessories", "quantity": 1, "unit_price": 250, "sales_date": "2026-01-01"},
+        {"transaction_id": "ORDER-001", "product_id": "SKU-B", "product_name": "Example adapter", "category": "Accessories", "quantity": 1, "unit_price": 500, "sales_date": "2026-01-01"},
+        {"transaction_id": "ORDER-002", "product_id": "SKU-A", "product_name": "Example cable", "category": "Accessories", "quantity": 1, "unit_price": 250, "sales_date": "2026-01-02"},
+    ]).to_csv(index=False).encode(), "sales_example.csv", "text/csv")
+    for guide in list_user_dataset_guides():
+        st.download_button(f"Download Admin guide: {guide['name']} v{guide['active_version']}", guide["content"], guide["source_name"], "text/csv", key=f"user_guide_{guide['name']}")
 
 def read_csv(uploaded):
     data = uploaded.getvalue()
@@ -82,7 +93,8 @@ if uploaded is not None:
                 mapping[field] = raw.columns[options.index(choice)-1]
         if st.button("Check and clean data", type="primary", icon=":material/cleaning_services:"):
             try:
-                cleaned, summary = prepare_sales(raw, mapping)
+                cleaning = get_model_configurations()["cleaning"]
+                cleaned, summary = prepare_sales(raw, mapping, cleaning["duplicate_policy"], cleaning.get("financial_policy", "Gross (quantity × price)"), cleaning.get("required_fields", []), cleaning.get("date_policy", "Keep missing dates as unknown"))
             except ValueError as error:
                 clear_pending()
                 st.error(str(error))
@@ -98,6 +110,13 @@ if uploaded is not None:
                 for label,key in [("Input rows","input_rows"),("Invalid rows removed","invalid_rows_removed"),("Duplicates removed","duplicates_removed"),("Rows kept","retained_rows"),("Rows without a date","rows_without_date")]:
                     st.metric(label,f"{summary[key]:,}",width="stretch")
             st.caption("Invalid rows have missing order IDs or product names, or missing, infinite, zero, or negative quantities/prices. Exact duplicate lines are removed. Rows without dates are retained for basket analysis but excluded from period-based views.")
+            st.metric("Data quality score", f"{summary['quality_score']:.1f}/100", help=summary["quality_formula"])
+            st.json({key: value for key, value in summary.items() if key != "excluded_records"})
+            match_report = product_match_report(cleaned, active_inventory())
+            with st.expander("Product catalog match report"):
+                st.json(match_report)
+            if summary.get("excluded_records"):
+                st.download_button("Download excluded row report", pd.DataFrame(summary["excluded_records"]).to_csv(index=False).encode(), "excluded_rows.csv", "text/csv", key="user_excluded_rows")
             st.dataframe(cleaned.head(30),width="stretch",hide_index=True)
             with st.container(horizontal=True):
                 activate_clicked = st.button("Activate this dataset",type="primary",icon=":material/check:")
@@ -105,6 +124,7 @@ if uploaded is not None:
             if activate_clicked:
                 save_dataset_version(signed_in_user(), "SALES", uploaded.name, uploaded.getvalue(), cleaned, summary)
                 activate(cleaned,uploaded.name)
+                log_activity(signed_in_user(), "dataset_activation", "sales_dataset", {"source_name": uploaded.name, "quality_score": summary["quality_score"]})
                 clear_pending()
                 st.session_state["upload_notice"] = "Dataset activated. All screens now use this dataset."
                 st.rerun()

@@ -5,7 +5,7 @@ import pandas as pd
 import streamlit as st
 
 from src.analytics import INVENTORY_ALIASES, compatibility_check, detect_inventory_columns, prepare_inventory
-from src.repository import list_compatibility_rules, save_compatibility_rule, save_dataset_version
+from src.repository import get_model_configurations, list_compatibility_rules, log_activity, save_compatibility_rule, save_dataset_version
 from src.state import active_inventory, active_sales, activate_inventory, signed_in_user
 from src.ui import page_header
 
@@ -24,15 +24,22 @@ if inventory_upload is not None:
             choice = st.selectbox(field.replace("_", " ").capitalize(), options, index=options.index(default), key=f"catalog_map_{field}")
         if choice != not_mapped:
             mapping[field] = raw.columns[options.index(choice) - 1]
-    if st.button("Validate and activate inventory", type="primary", key="catalog_activate_inventory"):
-        try:
-            cleaned, summary = prepare_inventory(raw, mapping)
+    try:
+        duplicate_policy = get_model_configurations()["cleaning"]["duplicate_policy"]
+        cleaned, summary = prepare_inventory(raw, mapping, duplicate_policy)
+        st.subheader("Inventory validation report", anchor=False)
+        st.metric("Data quality score", f"{summary['quality_score']:.1f}/100")
+        st.json({key: value for key, value in summary.items() if key != "excluded_records"})
+        if summary.get("excluded_records"):
+            st.download_button("Download excluded inventory rows", pd.DataFrame(summary["excluded_records"]).to_csv(index=False).encode(), "inventory_excluded_rows.csv", "text/csv")
+        if st.button("Approve and activate this inventory", type="primary", key="catalog_activate_inventory"):
             save_dataset_version(signed_in_user(), "INVENTORY", inventory_upload.name, inventory_upload.getvalue(), cleaned, summary)
             activate_inventory(cleaned, inventory_upload.name)
+            log_activity(signed_in_user(), "dataset_activation", "inventory_dataset", {"source_name": inventory_upload.name, "quality_score": summary["quality_score"]})
             st.success(f"Inventory activated: {summary['retained_rows']:,} products retained.")
             st.rerun()
-        except ValueError as error:
-            st.error(str(error))
+    except ValueError as error:
+        st.error(str(error))
 inventory = active_inventory()
 if inventory.empty:
     st.info("No inventory catalog is active. Upload an inventory CSV above.")
@@ -53,6 +60,7 @@ st.caption("Compatibility uses catalog specifications. Co-purchase data explains
 
 labels = dict(zip(inventory["product_id"], inventory["product_name"]))
 ids = inventory["product_id"].tolist()
+compatibility_policy = get_model_configurations()["compatibility"]
 sales = active_sales()
 order_total = int(sales["transaction_id"].nunique()) if not sales.empty else 0
 pair_counts = {}
@@ -64,7 +72,7 @@ if not sales.empty:
 if len(ids) <= 250:
     compatible = []
     for first_id, second_id in combinations(ids, 2):
-        result = compatibility_check(inventory, first_id, second_id)
+        result = compatibility_check(inventory, first_id, second_id, compatibility_policy["require_all_known"], compatibility_policy.get("attributes"))
         if result["status"] == "No conflict found":
             together = pair_counts.get(tuple(sorted((first_id, second_id))), 0)
             evidence = f"{together:,} of {order_total:,} orders" if order_total else "No sales evidence"
@@ -83,7 +91,7 @@ if len(ids) >= 2:
     with right:
         second_ids = [value for value in ids if value != first]
         second = st.selectbox("Second product", second_ids, format_func=lambda value: labels.get(value, value), key="catalog_compat_second")
-    result = compatibility_check(inventory, first, second)
+    result = compatibility_check(inventory, first, second, compatibility_policy["require_all_known"], compatibility_policy.get("attributes"))
     st.write(f"**Technical result:** {result['status']} — {result['explanation']}")
     together = pair_counts.get(tuple(sorted((first, second))), 0)
     st.write(f"**Bundle evidence:** {together:,} of {order_total:,} orders" if order_total else "**Bundle evidence:** no sales evidence")
