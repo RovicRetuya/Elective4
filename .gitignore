@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+.pytest_cache/
+data/private/
+*.py[cod]
+.pytest_cache/
+.env
+.env.*
+.streamlit/secrets.toml
+
+
+# Local data files
+*.docx
+data/

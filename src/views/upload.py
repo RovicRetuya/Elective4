@@ -1,0 +1,117 @@
+import io
+import pandas as pd
+import streamlit as st
+from src.analytics import FIELDS, REQUIRED, detect_columns, prepare_sales
+from src.repository import list_dataset_versions, save_dataset_version
+from src.state import ROLE_ADMIN, SAMPLE_NAME, activate, active_name, current_role, signed_in_user, use_sample
+from src.ui import page_header
+
+NOT_MAPPED = "— Not mapped —"
+MAX_UPLOAD_MB = 100
+is_admin = current_role() == ROLE_ADMIN
+page_header("Sales Data", "Upload historical sales data for the workspace and improve product bundling." if is_admin else "Upload your sales history for personalized product bundling.")
+
+with st.expander("Dataset version history"):
+    versions = list_dataset_versions(signed_in_user())
+    if versions:
+        history = pd.DataFrame(versions)
+        history["validation_json"] = history["validation_json"].map(lambda value: "Recorded")
+        st.dataframe(history, width="stretch", hide_index=True)
+    else:
+        st.caption("No persistent uploads recorded for this account yet.")
+
+def read_csv(uploaded):
+    data = uploaded.getvalue()
+    for encoding in ("utf-8-sig", "latin-1"):
+        try:
+            # Keep IDs such as 001 and SKUs such as 0005 intact.
+            return pd.read_csv(io.BytesIO(data), encoding=encoding, dtype=str)
+        except UnicodeDecodeError:
+            continue
+    raise ValueError("Save the file as UTF-8 CSV and try again.")
+
+def clear_pending():
+    for key in ("pending_sales", "pending_summary", "pending_name"):
+        st.session_state.pop(key, None)
+
+def new_upload():
+    clear_pending()
+    for field in FIELDS:
+        st.session_state.pop(f"map_{field}", None)
+
+notice = st.session_state.pop("upload_notice", None)
+if notice:
+    st.success(notice)
+step = 3 if "pending_sales" in st.session_state else (2 if st.session_state.get("sales_csv") else 1)
+steps = ["Upload", "Map columns", "Review & activate"]
+st.html('<div class="bk-steps">' + '<i></i>'.join(f'<{"b" if i == step else "span"}>{i}. &nbsp; {label}</{"b" if i == step else "span"}>' for i,label in enumerate(steps,1)) + '</div>')
+with st.container(key="panel_upload"):
+    st.html('<div class="bk-upload-intro"><div class="bk-upload-icon">↥</div><h2>Upload your sales CSV</h2><p>Drop your file here, or choose it from your computer.<br>We will help you check it before your active dataset changes.</p></div>')
+    uploaded = st.file_uploader("Drag and drop your CSV here", type=["csv"], max_upload_size=MAX_UPLOAD_MB, key="sales_csv", on_change=new_upload)
+    if uploaded is None:
+        st.caption("Explore the current dataset using the link below. Use the CSV guide to prepare your own file.")
+        st.page_link("src/views/sales.py", label="Explore the active dataset →", icon=":material/dashboard:")
+    with st.expander("What should my file include? View CSV guide"):
+        st.write("Use one row per product in an order. Required: order ID, product name, quantity, and unit price. Optional: SKU, category, and sales date.")
+        st.info("Inventory-only files cannot create bundles. Include order or transaction IDs so the system can learn which products were purchased together.")
+        st.info("Items with the same order ID form one basket. Keep original order IDs; do not assign a new ID to each row.")
+        st.table(pd.DataFrame({"Order ID":["1001","1001"],"Product":["Coffee","Milk"],"Quantity":[1,2],"Unit price":[80,50]}))
+        st.caption("This example is one basket. Apriori counts each product once, even when quantity is greater than one. Avoid including customer names or contact details.")
+
+if uploaded is not None:
+    try:
+        raw = read_csv(uploaded)
+    except Exception as error:
+        st.error(f"Unable to read this file as CSV. Check that it is comma-separated text. Details: {error}")
+        st.stop()
+    with st.container(key="panel_mapping"):
+        st.subheader("Map columns", anchor=False)
+        st.caption("Step 2 of 3 · Check the detected matches. Columns marked * are required.")
+        with st.expander("Preview uploaded rows"):
+            st.dataframe(raw.head(20), width="stretch", hide_index=True)
+        detected = detect_columns(raw.columns)
+        options = [NOT_MAPPED, *map(str, raw.columns)]
+        mapping = {}
+        columns = st.columns(2)
+        for index, field in enumerate(FIELDS):
+            label = field.replace("_"," ").capitalize() + (" *" if field in REQUIRED else "")
+            default = str(detected[field]) if field in detected else NOT_MAPPED
+            with columns[index % 2]:
+                choice = st.selectbox(label, options, index=options.index(default), key=f"map_{field}", on_change=clear_pending)
+            if choice != NOT_MAPPED:
+                mapping[field] = raw.columns[options.index(choice)-1]
+        if st.button("Check and clean data", type="primary", icon=":material/cleaning_services:"):
+            try:
+                cleaned, summary = prepare_sales(raw, mapping)
+            except ValueError as error:
+                clear_pending()
+                st.error(str(error))
+            else:
+                st.session_state.update(pending_sales=cleaned, pending_summary=summary, pending_name=uploaded.name)
+                st.rerun()
+    if st.session_state.get("pending_name") == uploaded.name and "pending_sales" in st.session_state:
+        cleaned, summary = st.session_state["pending_sales"], st.session_state["pending_summary"]
+        with st.container(key="panel_cleaning"):
+            st.subheader("Review & activate", anchor=False)
+            st.caption("Step 3 of 3 · Review changes before replacing the active dataset.")
+            with st.container(horizontal=True):
+                for label,key in [("Input rows","input_rows"),("Invalid rows removed","invalid_rows_removed"),("Duplicates removed","duplicates_removed"),("Rows kept","retained_rows"),("Rows without a date","rows_without_date")]:
+                    st.metric(label,f"{summary[key]:,}",width="stretch")
+            st.caption("Invalid rows have missing order IDs or product names, or missing, infinite, zero, or negative quantities/prices. Exact duplicate lines are removed. Rows without dates are retained for basket analysis but excluded from period-based views.")
+            st.dataframe(cleaned.head(30),width="stretch",hide_index=True)
+            with st.container(horizontal=True):
+                activate_clicked = st.button("Activate this dataset",type="primary",icon=":material/check:")
+                st.download_button("Download cleaned CSV",cleaned.to_csv(index=False).encode(),"baisket_cleaned.csv","text/csv")
+            if activate_clicked:
+                save_dataset_version(signed_in_user(), "SALES", uploaded.name, uploaded.getvalue(), cleaned, summary)
+                activate(cleaned,uploaded.name)
+                clear_pending()
+                st.session_state["upload_notice"] = "Dataset activated. All screens now use this dataset."
+                st.rerun()
+
+if is_admin and active_name() != SAMPLE_NAME:
+    if st.button("Switch back to built-in sample",icon=":material/undo:"):
+        use_sample()
+        st.session_state["upload_notice"] = "Built-in sample activated."
+        st.rerun()
+
