@@ -30,7 +30,7 @@ CSS = """
 :root { --green:#123d2f; --green-2:#1c6048; --gold:#ffbd43; --ink:#1b2b36; --muted:#63727b; --line:#dce4e8; --canvas:#f2f5f6; }
 /* Keep Streamlit's sidebar reopen control reachable after the navigation is collapsed. */
 [data-testid="stHeader"] {background:var(--canvas);box-shadow:none;}
-[data-testid="stToolbar"] {visibility:hidden;}
+[data-testid="stToolbar"] {visibility:visible;}
 [data-testid="stSidebarCollapsedControl"] {display:flex !important;visibility:visible !important;opacity:1 !important;}
 [data-testid="stAppViewContainer"] {background:var(--canvas);}
 [data-testid="stMainBlockContainer"] {max-width:1680px; padding:18px 42px 58px;}
