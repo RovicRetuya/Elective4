@@ -63,6 +63,7 @@ if current_role() == ROLE_ADMIN:
         st.Page("src/views/clustering.py", title="Clustering", icon=":material/scatter_plot:"),
         st.Page("src/views/basket.py", title="Basket Analysis", icon=":material/hub:"),
         st.Page("src/views/reports.py", title="Reports", icon=":material/description:"),
+        st.Page("src/views/guide.py", title="Guide", icon=":material/menu_book:"),
     ]
 else:
     pages = [
@@ -70,13 +71,14 @@ else:
         st.Page("src/views/products.py", title="Product Analysis", icon=":material/analytics:"),
         st.Page("src/views/basket.py", title="Basket Analysis", icon=":material/hub:"),
         st.Page("src/views/reports.py", title="Reports", icon=":material/description:"),
+        st.Page("src/views/guide.py", title="Guide", icon=":material/menu_book:"),
         st.Page("src/views/businesses.py", title="Businesses", icon=":material/groups:"),
         st.Page("src/views/upload.py", title="Sales Data", icon=":material/database:"),
         st.Page("src/views/catalog.py", title="Inventory", icon=":material/warehouse:"),
         st.Page("src/views/settings.py", title="Settings", icon=":material/settings:"),
     ]
 page = st.navigation(pages, position="hidden")
-if current_role() == ROLE_USER and page.title not in {"Businesses", "Settings"} and not current_business_permissions().get("view"):
+if current_role() == ROLE_USER and page.title not in {"Businesses", "Settings", "Guide"} and not current_business_permissions().get("view"):
     st.error("You do not have permission to view this business workspace. Choose another business or contact its owner.")
     st.stop()
 

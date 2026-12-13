@@ -17,6 +17,8 @@ Capstone project, BS Information Technology (Data Analytics), Pangasinan State U
 | **Reports** | Export sales performance, product performance, clustering, market basket, bundle, cross-sell, data-quality, and inventory reports as CSV, Excel workbooks, or PDF. Reports use the active workspace dataset; data-quality exports use a selected saved version. |
 | **Data Upload** | CSV preview, automatic column detection with manual mapping, validation and cleaning summary, cleaned CSV download, and activation for all screens. |
 | **Businesses** | Create shared business workspaces, invite existing User accounts, choose view/upload/modify/member-management permissions, and request Admin approval to delete a business or transfer ownership. |
+| **Guide** | View Admin-published sales and inventory CSV examples, download them, and read plain-language explanations of uploads and analytics. |
+| **Profile customization** | Change your account display name and picture; business owners can change a business name and picture. |
 | **Admin business monitoring** | Inspect business owners, status, creation times, members, permissions, join times, and review deletion or ownership-transfer requests. |
 
 ## Getting started

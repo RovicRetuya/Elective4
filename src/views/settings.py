@@ -1,6 +1,6 @@
 import streamlit as st
 
-from src.repository import account_profile, change_password, delete_dataset_version, list_dataset_versions, update_display_name
+from src.repository import account_profile, change_password, delete_dataset_version, list_dataset_versions, update_account_picture, update_display_name
 from src.state import ROLE_USER, active_name, current_business_id, current_business_permissions, current_role, display_name, signed_in_user
 from src.ui import page_header
 
@@ -10,6 +10,8 @@ email = signed_in_user()
 profile_tab, security_tab, data_tab = st.tabs(["Profile", "Security", "Uploaded data"])
 with profile_tab:
     profile = account_profile(email)
+    if profile.get("picture_path"):
+        st.image(profile["picture_path"], width=112, caption="Your account picture")
     with st.form("profile_form"):
         name = st.text_input("Display name", value=profile["display_name"] or display_name(), max_chars=80)
         save_profile = st.form_submit_button("Save name", type="primary")
@@ -20,6 +22,23 @@ with profile_tab:
             st.success("Display name updated.")
         except ValueError as error:
             st.error(str(error))
+    with st.form("account_picture_form"):
+        picture = st.file_uploader("Account picture", type=["jpg", "jpeg", "png", "webp"], max_upload_size=5, key="account_picture_upload", help="JPG, PNG, or WebP; maximum 5 MB.")
+        save_picture = st.form_submit_button("Save account picture")
+    if save_picture:
+        try:
+            if picture is None:
+                st.error("Choose an image first.")
+            else:
+                update_account_picture(email, picture.getvalue())
+                st.success("Account picture updated.")
+                st.rerun()
+        except ValueError as error:
+            st.error(str(error))
+    if profile.get("picture_path") and st.button("Remove account picture", key="remove_account_picture"):
+        update_account_picture(email, None)
+        st.success("Account picture removed.")
+        st.rerun()
     st.caption(f"Account email: {email} · Role: {profile['role']}")
 
 with security_tab:

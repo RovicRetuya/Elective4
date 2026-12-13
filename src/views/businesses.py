@@ -5,6 +5,7 @@ from src.repository import (
     create_business, invite_business_member,
     list_business_members, list_business_requests, list_user_businesses,
     remove_business_member, request_business_action, update_business_member,
+    update_business_name, update_business_picture,
 )
 from src.state import ROLE_ADMIN, current_business_id, current_business_permissions, signed_in_user, switch_business
 from src.ui import page_header
@@ -38,6 +39,8 @@ permissions = current_business_permissions()
 is_owner = selected_business["owner_email"] == owner
 if permissions.get("view"):
     st.info(f"Current business: **{selected_business['name']}** · Created {selected_business['created_at'][:10]} · Joined {selected_business['joined_at'][:10]}")
+    if selected_business.get("picture_path"):
+        st.image(selected_business["picture_path"], width=112, caption="Business picture")
 else:
     st.info("You are a member of this business, but the owner has not granted you access to view its data or member list.")
 
@@ -53,6 +56,36 @@ with st.expander("Create another business"):
             st.rerun()
         except ValueError as error:
             st.error(str(error))
+
+if is_owner:
+    with st.expander("Customize business profile"):
+        with st.form(f"business_profile_form_{current_id}"):
+            new_business_name = st.text_input("Business name", value=selected_business["name"], max_chars=100, key=f"business_profile_name_{current_id}")
+            save_business_name = st.form_submit_button("Save business name")
+        if save_business_name:
+            try:
+                update_business_name(owner, current_id, new_business_name)
+                st.success("Business name updated.")
+                st.rerun()
+            except ValueError as error:
+                st.error(str(error))
+        with st.form(f"business_picture_form_{current_id}"):
+            business_picture = st.file_uploader("Business picture", type=["jpg", "jpeg", "png", "webp"], max_upload_size=5, key=f"business_picture_upload_{current_id}", help="JPG, PNG, or WebP; maximum 5 MB.")
+            save_business_picture = st.form_submit_button("Save business picture")
+        if save_business_picture:
+            try:
+                if business_picture is None:
+                    st.error("Choose an image first.")
+                else:
+                    update_business_picture(owner, current_id, business_picture.getvalue())
+                    st.success("Business picture updated.")
+                    st.rerun()
+            except ValueError as error:
+                st.error(str(error))
+        if selected_business.get("picture_path") and st.button("Remove business picture", key=f"remove_business_picture_{current_id}"):
+            update_business_picture(owner, current_id, None)
+            st.success("Business picture removed.")
+            st.rerun()
 
 members = []
 if permissions.get("view"):

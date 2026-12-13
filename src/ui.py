@@ -7,6 +7,7 @@ import pandas as pd
 import streamlit as st
 
 from src.analytics import ALL_CATEGORIES, dated_sales, filter_sales
+from src.repository import account_profile
 from src.theme import TEMPLATE
 from src.state import current_role, display_name, recall, remember, signed_in_user
 
@@ -35,7 +36,15 @@ def page_header(title: str, lede: str) -> None:
         with profile:
             role = current_role()
             profile_name = display_name()
-            st.html(f'<div class="bk-profile"><span class="bk-avatar">{html.escape(role[:2].upper())}</span><div><strong>{html.escape(profile_name)}</strong><small>{html.escape(role)} workspace</small></div></div>')
+            picture_path = account_profile(signed_in_user()).get("picture_path") if signed_in_user() else ""
+            avatar, profile_text = st.columns([1, 3], vertical_alignment="center")
+            with avatar:
+                if picture_path:
+                    st.image(picture_path, width=44)
+                else:
+                    st.html(f'<span class="bk-avatar">{html.escape(role[:2].upper())}</span>')
+            with profile_text:
+                st.html(f'<div class="bk-profile"><div><strong>{html.escape(profile_name)}</strong><small>{html.escape(role)} workspace</small></div></div>')
             st.page_link("src/views/settings.py", label="Account settings", icon=":material/settings:")
 
 

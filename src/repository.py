@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import re
 import secrets
@@ -11,6 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pandas as pd
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 ROOT = Path(__file__).resolve().parent.parent
 STORAGE = ROOT / "data" / "private"
@@ -57,6 +59,7 @@ def _connect():
         CREATE TABLE IF NOT EXISTS accounts (
             email TEXT PRIMARY KEY,
             display_name TEXT NOT NULL DEFAULT '',
+            picture_path TEXT NOT NULL DEFAULT '',
             password_hash TEXT NOT NULL,
             role TEXT NOT NULL CHECK(role IN ('Admin','User')),
             active INTEGER NOT NULL DEFAULT 1,
@@ -66,6 +69,7 @@ def _connect():
             id INTEGER PRIMARY KEY,
             name TEXT NOT NULL,
             owner_email TEXT NOT NULL REFERENCES accounts(email),
+            picture_path TEXT NOT NULL DEFAULT '',
             status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK(status IN ('ACTIVE','DELETE_PENDING','DELETED')),
             created_at TEXT NOT NULL
         );
@@ -157,6 +161,11 @@ def _connect():
     account_columns = {row["name"] for row in connection.execute("PRAGMA table_info(accounts)")}
     if "display_name" not in account_columns:
         connection.execute("ALTER TABLE accounts ADD COLUMN display_name TEXT NOT NULL DEFAULT ''")
+    if "picture_path" not in account_columns:
+        connection.execute("ALTER TABLE accounts ADD COLUMN picture_path TEXT NOT NULL DEFAULT ''")
+    business_columns = {row["name"] for row in connection.execute("PRAGMA table_info(businesses)")}
+    if "picture_path" not in business_columns:
+        connection.execute("ALTER TABLE businesses ADD COLUMN picture_path TEXT NOT NULL DEFAULT ''")
     system_columns = {row["name"] for row in connection.execute("PRAGMA table_info(system_datasets)")}
     if "user_guide" not in system_columns:
         connection.execute("ALTER TABLE system_datasets ADD COLUMN user_guide INTEGER NOT NULL DEFAULT 0")
@@ -282,7 +291,7 @@ def list_user_businesses(email: str) -> list[dict]:
     email = (email or "").strip().casefold()
     with _connect() as connection:
         rows = connection.execute(
-            "SELECT b.id,b.name,b.owner_email,b.status,b.created_at,m.permissions_json,m.joined_at "
+            "SELECT b.id,b.name,b.owner_email,b.picture_path,b.status,b.created_at,m.permissions_json,m.joined_at "
             "FROM businesses b JOIN business_memberships m ON m.business_id=b.id "
             "WHERE m.email=? AND m.active=1 AND b.status='ACTIVE' ORDER BY b.created_at,b.id",
             (email,),
@@ -294,7 +303,7 @@ def business_access(email: str, business_id: int) -> dict | None:
     email = (email or "").strip().casefold()
     with _connect() as connection:
         row = connection.execute(
-            "SELECT b.id,b.name,b.owner_email,b.status,b.created_at,m.permissions_json,m.joined_at "
+            "SELECT b.id,b.name,b.owner_email,b.picture_path,b.status,b.created_at,m.permissions_json,m.joined_at "
             "FROM businesses b JOIN business_memberships m ON m.business_id=b.id "
             "WHERE b.id=? AND m.email=? AND m.active=1 AND b.status='ACTIVE'",
             (int(business_id), email),
@@ -546,9 +555,39 @@ def set_account_role(email: str, role: str, actor: str = "admin") -> None:
     log_activity(actor, "role_change", email, {"role": role})
 
 
+def _store_profile_picture(raw: bytes, identity: str) -> str:
+    if not raw or len(raw) > 5 * 1024 * 1024:
+        raise ValueError("Choose an image smaller than 5 MB.")
+    try:
+        with Image.open(io.BytesIO(raw)) as image:
+            if image.width * image.height > 20_000_000:
+                raise ValueError("Image dimensions are too large. Choose an image under 20 megapixels.")
+            image.verify()
+        with Image.open(io.BytesIO(raw)) as image:
+            image = ImageOps.exif_transpose(image).convert("RGB")
+            image.thumbnail((640, 640))
+            profile_dir = STORAGE / "profiles"
+            profile_dir.mkdir(parents=True, exist_ok=True)
+            filename = hashlib.sha256(identity.encode("utf-8")).hexdigest() + ".jpg"
+            target = profile_dir / filename
+            image.save(target, format="JPEG", quality=88, optimize=True)
+    except (UnidentifiedImageError, OSError) as error:
+        raise ValueError("Choose a valid JPG, PNG, or WebP image.") from error
+    return str(target)
+
+
+def _remove_profile_picture(path: str) -> None:
+    if not path:
+        return
+    target = Path(path).resolve()
+    profile_root = (STORAGE / "profiles").resolve()
+    if profile_root in target.parents and target.is_file():
+        target.unlink()
+
+
 def account_profile(email: str) -> dict:
     with _connect() as connection:
-        row = connection.execute("SELECT email,display_name,role FROM accounts WHERE email=?", ((email or "").strip().casefold(),)).fetchone()
+        row = connection.execute("SELECT email,display_name,picture_path,role FROM accounts WHERE email=?", ((email or "").strip().casefold(),)).fetchone()
     if not row:
         raise ValueError("Account not found.")
     return dict(row)
@@ -561,6 +600,46 @@ def update_display_name(email: str, display_name: str) -> None:
     with _connect() as connection:
         connection.execute("UPDATE accounts SET display_name=? WHERE email=?", (display_name, (email or "").strip().casefold()))
     log_activity((email or "").strip().casefold(), "profile_change", "account", {"field": "display_name"})
+
+
+def update_account_picture(email: str, image_bytes: bytes | None) -> None:
+    email = (email or "").strip().casefold()
+    with _connect() as connection:
+        row = connection.execute("SELECT picture_path FROM accounts WHERE email=?", (email,)).fetchone()
+        if not row:
+            raise ValueError("Account not found.")
+        old_path = row["picture_path"]
+        new_path = _store_profile_picture(image_bytes, f"account:{email}") if image_bytes else ""
+        connection.execute("UPDATE accounts SET picture_path=? WHERE email=?", (new_path, email))
+    if old_path and old_path != new_path:
+        _remove_profile_picture(old_path)
+    log_activity(email, "profile_change", "account", {"field": "picture" if new_path else "picture_removed"})
+
+
+def update_business_name(owner: str, business_id: int, name: str) -> None:
+    owner = (owner or "").strip().casefold()
+    name = " ".join((name or "").strip().split())
+    if not name or len(name) > 100:
+        raise ValueError("Business name must contain 1 to 100 characters.")
+    with _connect() as connection:
+        result = connection.execute("UPDATE businesses SET name=? WHERE id=? AND owner_email=? AND status='ACTIVE'", (name, int(business_id), owner))
+        if not result.rowcount:
+            raise ValueError("Only the active business owner can change this business name.")
+    log_activity(owner, "business_profile_change", f"business:{business_id}", {"field": "name"})
+
+
+def update_business_picture(owner: str, business_id: int, image_bytes: bytes | None) -> None:
+    owner = (owner or "").strip().casefold()
+    with _connect() as connection:
+        row = connection.execute("SELECT picture_path FROM businesses WHERE id=? AND owner_email=? AND status='ACTIVE'", (int(business_id), owner)).fetchone()
+        if not row:
+            raise ValueError("Only the active business owner can change this business picture.")
+        old_path = row["picture_path"]
+        new_path = _store_profile_picture(image_bytes, f"business:{business_id}") if image_bytes else ""
+        connection.execute("UPDATE businesses SET picture_path=? WHERE id=?", (new_path, int(business_id)))
+    if old_path and old_path != new_path:
+        _remove_profile_picture(old_path)
+    log_activity(owner, "business_profile_change", f"business:{business_id}", {"field": "picture" if new_path else "picture_removed"})
 
 
 def change_password(email: str, current_password: str, new_password: str) -> None:
