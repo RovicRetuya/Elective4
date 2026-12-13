@@ -2,7 +2,7 @@
 import html
 import streamlit as st
 from src.repository import create_user_account, list_user_businesses
-from src.state import active_name, authenticate, current_business_id, current_business_permissions, current_role, display_name, is_authenticated, sign_out, signed_in_user, switch_business, touch_session, ROLE_ADMIN, ROLE_USER
+from src.state import authenticate, current_business_id, current_business_permissions, current_role, display_name, is_authenticated, sign_out, signed_in_user, switch_business, touch_session, ROLE_ADMIN, ROLE_USER
 from src.theme import apply_style
 from src.ui import brand
 
@@ -87,30 +87,48 @@ def _switch_business_from_nav() -> None:
     switch_business(int(st.session_state["business_selector"]))
 
 
-with st.container(key="topbar"):
-    logo, navigation, dataset = st.columns([2.1, 6.0, 2.5], vertical_alignment="center", gap="small")
-    with logo:
-        brand()
-    with navigation:
-        with st.container(horizontal=True, gap="small", key="navlinks"):
-            for i, entry in enumerate(pages):
-                if entry.title == "Settings":
-                    continue
-                with st.container(width="content", key=f"nav_{'active' if entry.title == page.title else 'idle'}_{i}"):
-                    st.page_link(entry, label=entry.title, icon=entry.icon, width="content")
-    with dataset:
-        user_label = "Admin" if current_role() == ROLE_ADMIN else "User"
-        st.html(f'<div class="bk-dataset"><span class="bk-dot"></span><div><small>{user_label.upper()} WORKSPACE</small><b>{html.escape(display_name())}</b></div></div>')
-        if current_role() == ROLE_USER:
-            businesses = list_user_businesses(signed_in_user())
-            if businesses:
-                business_labels = {int(item["id"]): item["name"] for item in businesses}
-                active_id = current_business_id()
-                if st.session_state.get("business_selector") not in business_labels or st.session_state.get("business_selector") != active_id:
-                    st.session_state["business_selector"] = active_id
-                st.selectbox("Business", list(business_labels), format_func=business_labels.get, key="business_selector", on_change=_switch_business_from_nav, label_visibility="collapsed")
-        if st.button("Sign out", key="sign_out", width="stretch"):
-            sign_out()
-            st.rerun()
+with st.sidebar:
+    brand()
+    st.html('<div class="bk-sidebar-workspace"><small>WORKSPACE</small><strong>' + html.escape(display_name()) + '</strong></div>')
+    if current_role() == ROLE_ADMIN:
+        groups = [
+            ("ADMINISTRATION", ["Admin Overview"]),
+            ("WORKSPACE DATA", ["Sales Data", "Inventory"]),
+            ("ANALYTICS", ["Sales Overview", "Product Analysis", "Basket Analysis", "Clustering", "Reports", "Guide"]),
+        ]
+    else:
+        groups = [
+            ("ANALYTICS", ["Sales Overview", "Product Analysis", "Basket Analysis", "Reports"]),
+            ("WORKSPACE", ["Guide", "Businesses", "Sales Data", "Inventory"]),
+        ]
+    for group_index, (label, titles) in enumerate(groups):
+        st.html(f'<div class="bk-sidebar-label">{html.escape(label)}</div>')
+        for title in titles:
+            entry = next(item for item in pages if item.title == title)
+            with st.container(key=f"nav_{'active' if entry.title == page.title else 'idle'}_{group_index}_{title.replace(' ', '_')}"):
+                st.page_link(entry, label=entry.title, icon=entry.icon, width="stretch")
+    st.html('<div class="bk-sidebar-label">ACCOUNT</div>')
+    settings_page = next(item for item in pages if item.title == "Settings")
+    st.page_link(settings_page, label="Settings", icon=settings_page.icon, width="stretch")
+    if current_role() == ROLE_USER:
+        businesses = list_user_businesses(signed_in_user())
+        if businesses:
+            business_labels = {int(item["id"]): item["name"] for item in businesses}
+            active_id = current_business_id()
+            if st.session_state.get("business_selector") not in business_labels or st.session_state.get("business_selector") != active_id:
+                st.session_state["business_selector"] = active_id
+            st.selectbox("Current business", list(business_labels), format_func=business_labels.get, key="business_selector", on_change=_switch_business_from_nav)
+    if st.button("Sign out", key="sign_out", width="stretch", icon=":material/logout:"):
+        sign_out()
+        st.rerun()
+
+with st.container(key="workspace_bar"):
+    if current_role() == ROLE_ADMIN:
+        workspace_name = "System workspace"
+    else:
+        active_id = current_business_id()
+        active_business = next((item for item in list_user_businesses(signed_in_user()) if int(item["id"]) == active_id), None)
+        workspace_name = active_business["name"] if active_business else "No active business"
+    st.html(f'<div class="bk-workspace-bar"><span>ACTIVE WORKSPACE</span><strong>{html.escape(workspace_name)}</strong><i></i><small>{html.escape(display_name())}</small></div>')
 page.run()
 

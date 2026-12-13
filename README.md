@@ -45,7 +45,7 @@ Open <http://127.0.0.1:8501>. Stop the server with Ctrl+C.
 
 ## Design
 
-The interface uses a woven-basket identity: indigo and turmeric threads (a banig-style weave) mark the brand and each page title, with pandan green for cross-sell suggestions. Headings use Bricolage Grotesque and body text uses Instrument Sans (loaded from Google Fonts, with system fallbacks offline). Charts share one Plotly template defined in `src/theme.py`, and layouts reflow from desktop down to phone width: metric rows become a two-column grid and recommendation cards move from three columns to one.
+The interface uses a compact deep-green navigation rail, a soft neutral workspace, turmeric highlights, grouped metric cards, and clear data tables. Charts share one Plotly template defined in `src/theme.py`; layouts reflow from desktop down to phone width.
 
 ## Uploading your own data
 
