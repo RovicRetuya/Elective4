@@ -4,7 +4,7 @@ import streamlit as st
 from src.analytics import association_rules, baskets
 from src.repository import get_model_configurations, get_user_model_preferences, log_activity, save_user_model_preferences
 from src.state import ROLE_USER, active_name, active_sales, current_role, recall, remember, signed_in_user
-from src.ui import explainer, page_header
+from src.ui import explainer, finish_action, page_header
 
 page_header("Market Basket Analysis", "See what customers buy together and what bundles you could try.")
 explainer("Bundle ideas for your shop", "We turn repeated customer purchases into simple ideas. Check compatibility, margins, and stock before acting on them.", "*")
@@ -14,6 +14,7 @@ def _reset_apriori_preferences(owner: str, scope: str) -> None:
     save_user_model_preferences(owner, "apriori", None)
     for key in (f"rules_support_{scope}", f"rules_confidence_{scope}", f"rules_lift_{scope}", f"rules_max_length_{scope}", f"saved_rules_support_{scope}", f"saved_rules_confidence_{scope}", f"saved_rules_lift_{scope}", f"saved_rules_max_length_{scope}"):
         st.session_state.pop(key, None)
+    finish_action("Apriori settings reset to Admin defaults.")
 
 
 sales = active_sales()
@@ -38,11 +39,13 @@ with st.expander("Analysis settings"):
     remember(f"rules_max_length_{scope}", max_itemset_length)
     st.caption("Higher settings show fewer, stronger patterns. These results describe past purchases; they do not guarantee future sales.")
     if current_role() == ROLE_USER:
-        if st.button("Save these as my defaults", key=f"save_apriori_{scope}"):
+        confirm_apriori = st.checkbox("Are you sure you want to save these as your defaults?", key=f"confirm_apriori_{scope}_{support}_{confidence}_{lift}_{max_itemset_length}")
+        if st.button("Save these as my defaults", disabled=not confirm_apriori, key=f"save_apriori_{scope}"):
             save_user_model_preferences(owner, "apriori", {"min_support": support, "min_confidence": confidence, "min_lift": lift, "max_itemset_length": max_itemset_length})
             st.success("Your Apriori defaults are saved to your account.")
         if personal_apriori:
-            st.button("Reset to admin defaults", key=f"reset_apriori_{scope}", on_click=_reset_apriori_preferences, args=(owner, scope))
+            confirm_reset = st.checkbox("Are you sure you want to reset your Apriori defaults?", key=f"confirm_apriori_reset_{scope}")
+            st.button("Reset to admin defaults", disabled=not confirm_reset, key=f"reset_apriori_{scope}", on_click=_reset_apriori_preferences, args=(owner, scope))
 
 clicked = st.button("Run or refresh recommendations", type="primary", key="run_basket")
 signature = (active_name(), support, confidence, lift, int(max_itemset_length))

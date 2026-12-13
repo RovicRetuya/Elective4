@@ -121,6 +121,15 @@ def switch_business(business_id: int) -> None:
             st.session_state.pop(key, None)
     for key in ("active_sales", "active_dataset_name", "active_inventory", "active_inventory_name", "basket_result", "focused_rule", "pending_sales", "pending_summary", "pending_name"):
         st.session_state.pop(key, None)
+    for key in list(st.session_state):
+        if key.startswith((
+            "confirm_business_delete_id",
+            "_confirmation_nonce_business_delete_",
+            "_confirmation_nonce_remove_member_",
+            "confirm_remove_member_",
+            "confirm_remove_member_checkbox_",
+        )):
+            st.session_state.pop(key, None)
 
 
 def active_sales():

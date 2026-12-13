@@ -1,3 +1,4 @@
+import hashlib
 import io
 import pandas as pd
 import streamlit as st
@@ -27,11 +28,13 @@ with st.expander("Dataset version history"):
             version_labels = {f"{row['name']} · v{row['version']} · {'Active' if row['is_active'] else 'Saved'}": row for row in saved_sales_versions}
             selected_version_label = st.selectbox("Saved sales version", list(version_labels), key=f"saved_sales_version_{business_id}")
             selected_version = version_labels[selected_version_label]
-            if st.button("Activate selected saved version", key=f"activate_saved_sales_{business_id}"):
-                activate_business_dataset(signed_in_user(), business_id, selected_version["id"], selected_version["version"])
+            confirm_saved_activation = st.checkbox("Are you sure you want to activate this saved sales version for the business?", key=f"confirm_saved_sales_{business_id}_{selected_version['id']}_{selected_version['version']}")
+            if st.button("Activate selected saved version", disabled=not confirm_saved_activation, key=f"activate_saved_sales_{business_id}"):
+                with st.spinner("Activating the saved sales version…"):
+                    activate_business_dataset(signed_in_user(), business_id, selected_version["id"], selected_version["version"])
                 for key in ("active_sales", "active_dataset_name", "basket_result"):
                     st.session_state.pop(key, None)
-                st.success("Saved sales version activated for this business.")
+                st.session_state["upload_notice"] = "Saved sales version activated for this business."
                 st.rerun()
     else:
         st.caption("No persistent uploads recorded for this account yet.")
@@ -138,11 +141,14 @@ if uploaded is not None:
             if summary.get("excluded_records"):
                 st.download_button("Download excluded row report", pd.DataFrame(summary["excluded_records"]).to_csv(index=False).encode(), "excluded_rows.csv", "text/csv", key="user_excluded_rows")
             st.dataframe(cleaned.head(30),width="stretch",hide_index=True)
+            upload_fingerprint = hashlib.sha256(uploaded.getvalue()).hexdigest()[:16]
+            confirm_sales_save = st.checkbox("I reviewed the cleaned rows. Are you sure you want to save this version?", key=f"confirm_sales_upload_{business_id}_{upload_fingerprint}")
             with st.container(horizontal=True):
-                activate_clicked = st.button("Activate this dataset" if permissions.get("modify") else "Save version for owner review", type="primary", icon=":material/check:")
+                activate_clicked = st.button("Activate this dataset" if permissions.get("modify") else "Save version for owner review", type="primary", icon=":material/check:", disabled=not confirm_sales_save)
                 st.download_button("Download cleaned CSV",cleaned.to_csv(index=False).encode(),"baisket_cleaned.csv","text/csv")
             if activate_clicked:
-                saved = save_dataset_version(signed_in_user(), "SALES", uploaded.name, uploaded.getvalue(), cleaned, summary, business_id)
+                with st.spinner("Saving and preparing the sales version…"):
+                    saved = save_dataset_version(signed_in_user(), "SALES", uploaded.name, uploaded.getvalue(), cleaned, summary, business_id)
                 if permissions.get("modify"):
                     activate_business_dataset(signed_in_user(), business_id, saved["dataset_id"], saved["version"])
                     activate(cleaned, uploaded.name)

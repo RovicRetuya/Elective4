@@ -1,3 +1,5 @@
+import hashlib
+
 import plotly.express as px
 import streamlit as st
 from plotly.subplots import make_subplots
@@ -7,7 +9,7 @@ from src.analytics import CLUSTER_FEATURES, NOISE_LABEL, cluster_products, elbow
 from src.repository import get_model_configurations, get_user_model_preferences, log_activity, save_user_model_preferences
 from src.state import ROLE_USER, active_sales, current_role, recall, remember, signed_in_user
 from src.theme import CATEGORICAL, MUTED
-from src.ui import COUNT, PESO, chart, page_header
+from src.ui import COUNT, PESO, chart, finish_action, page_header
 
 page_header("Product Clustering", "Products grouped by how they sell: volume, revenue, order frequency, price, and recency.")
 
@@ -17,6 +19,7 @@ def _reset_clustering_preferences(owner: str, scope: str) -> None:
     save_user_model_preferences(owner, "dbscan", None)
     for key in (f"cluster_algorithm_{scope}", f"cluster_k_{scope}", f"cluster_seed_{scope}", f"cluster_eps_{scope}", f"cluster_min_samples_{scope}", f"saved_kmeans_k_{scope}"):
         st.session_state.pop(key, None)
+    finish_action("Clustering settings reset to Admin defaults.")
 
 
 sales = active_sales()
@@ -57,14 +60,18 @@ with st.container(key="panel_cluster_settings"):
                                     help="Neighbors a product needs to form the core of a cluster.")
         params = {"eps": eps, "min_samples": min_samples}
     if current_role() == ROLE_USER:
-        if st.button("Save these as my defaults", key=f"save_cluster_{scope}"):
+        cluster_confirmation = str((algorithm, params))
+        cluster_confirmation_id = hashlib.sha256(cluster_confirmation.encode()).hexdigest()[:12]
+        confirm_cluster = st.checkbox("Are you sure you want to save these as your defaults?", key=f"confirm_cluster_{scope}_{cluster_confirmation_id}")
+        if st.button("Save these as my defaults", disabled=not confirm_cluster, key=f"save_cluster_{scope}"):
             if algorithm == "K-means":
                 save_user_model_preferences(owner, "kmeans", {"clusters": int(k), "seed": int(seed)})
             else:
                 save_user_model_preferences(owner, "dbscan", {"eps": float(eps), "min_samples": int(min_samples)})
             st.success("Your clustering defaults are saved to your account.")
         if kmeans_preferences or dbscan_preferences:
-            st.button("Reset to admin defaults", key=f"reset_cluster_{scope}", on_click=_reset_clustering_preferences, args=(owner, scope))
+            confirm_reset = st.checkbox("Are you sure you want to reset your clustering defaults?", key=f"confirm_cluster_reset_{scope}")
+            st.button("Reset to admin defaults", disabled=not confirm_reset, key=f"reset_cluster_{scope}", on_click=_reset_clustering_preferences, args=(owner, scope))
 
 try:
     members, profiles, scores = cluster_products(sales, algorithm, **params)

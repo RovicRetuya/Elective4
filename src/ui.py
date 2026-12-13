@@ -46,6 +46,24 @@ def page_header(title: str, lede: str) -> None:
             with profile_text:
                 st.html(f'<div class="bk-profile"><div><strong>{html.escape(profile_name)}</strong><small>{html.escape(role)} workspace</small></div></div>')
             st.page_link("src/views/settings.py", label="Account settings", icon=":material/settings:")
+    if notice := st.session_state.pop("action_complete_notice", None):
+        st.success(notice)
+
+
+def finish_action(message: str) -> None:
+    """Keep a completion message visible after a state-changing rerun."""
+    st.session_state["action_complete_notice"] = message
+
+
+def confirmation_key(action: str) -> str:
+    """Give each completed confirmation a fresh checkbox key after rerun."""
+    nonce_key = f"_confirmation_nonce_{action}"
+    return f"confirm_{action}_{st.session_state.get(nonce_key, 0)}"
+
+
+def reset_confirmation(action: str) -> None:
+    nonce_key = f"_confirmation_nonce_{action}"
+    st.session_state[nonce_key] = int(st.session_state.get(nonce_key, 0)) + 1
 
 
 def brand():

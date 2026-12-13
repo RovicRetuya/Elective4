@@ -422,23 +422,47 @@ def remove_business_member(actor: str, business_id: int, email: str) -> None:
     log_activity(actor, "business_member_removed", f"business:{business_id}", {"member": email})
 
 
+def delete_business(owner: str, business_id: int) -> None:
+    owner = (owner or "").strip().casefold()
+    folders: list[Path] = []
+    picture_path = ""
+    with _connect() as connection:
+        business = connection.execute("SELECT owner_email,status,picture_path FROM businesses WHERE id=?", (int(business_id),)).fetchone()
+        if not business or business["owner_email"] != owner or business["status"] != "ACTIVE":
+            raise ValueError("Only the active business owner can delete this business.")
+        rows = connection.execute("SELECT v.source_path,v.cleaned_path FROM datasets d JOIN dataset_versions v ON v.dataset_id=d.id WHERE d.business_id=?", (int(business_id),)).fetchall()
+        folders = [Path(row["source_path"]).resolve().parent for row in rows] + [Path(row["cleaned_path"]).resolve().parent for row in rows]
+        picture_path = business["picture_path"]
+        connection.execute("DELETE FROM business_active_datasets WHERE business_id=?", (int(business_id),))
+        connection.execute("DELETE FROM compatibility_rules WHERE business_id=?", (int(business_id),))
+        connection.execute("DELETE FROM dataset_versions WHERE dataset_id IN (SELECT id FROM datasets WHERE business_id=?)", (int(business_id),))
+        connection.execute("DELETE FROM datasets WHERE business_id=?", (int(business_id),))
+        connection.execute("UPDATE business_memberships SET active=0 WHERE business_id=?", (int(business_id),))
+        connection.execute("UPDATE business_requests SET status='Rejected',reviewed_by=?,reviewed_at=?,review_note='Business deleted by its owner.' WHERE business_id=? AND status='Pending'", (owner, datetime.now(timezone.utc).isoformat(), int(business_id)))
+        connection.execute("UPDATE businesses SET status='DELETED' WHERE id=?", (int(business_id),))
+    safe_root = STORAGE.resolve()
+    for folder in set(folders):
+        if safe_root in folder.parents and folder.exists():
+            shutil.rmtree(folder)
+    if picture_path:
+        _remove_profile_picture(picture_path)
+    log_activity(owner, "business_deleted", f"business:{business_id}")
+
+
 def request_business_action(actor: str, business_id: int, request_type: str, target_email: str = "", reason: str = "") -> None:
     actor = (actor or "").strip().casefold()
     target_email = (target_email or "").strip().casefold() or None
     reason = " ".join((reason or "").strip().split())
-    if request_type not in {"DELETE", "TRANSFER_OWNERSHIP"}:
-        raise ValueError("Unknown business request.")
-    if request_type == "DELETE" and (len(reason) < 5 or len(reason) > 1000):
-        raise ValueError("Explain the deletion request in 5 to 1,000 characters.")
+    if request_type != "TRANSFER_OWNERSHIP":
+        raise ValueError("Business deletion is completed directly by its owner. Only ownership transfer needs Admin review.")
     with _connect() as connection:
         business = connection.execute("SELECT owner_email,status FROM businesses WHERE id=?", (int(business_id),)).fetchone()
         if not business or business["owner_email"] != actor or business["status"] != "ACTIVE":
             raise ValueError("Only the active business owner can make this request.")
         if connection.execute("SELECT 1 FROM business_requests WHERE business_id=? AND status='Pending'", (int(business_id),)).fetchone():
             raise ValueError("This business already has a pending admin request.")
-        if request_type == "TRANSFER_OWNERSHIP":
-            if not target_email or target_email == actor or not connection.execute("SELECT 1 FROM business_memberships WHERE business_id=? AND email=? AND active=1", (int(business_id), target_email)).fetchone():
-                raise ValueError("Choose another active member of this business as the new owner.")
+        if not target_email or target_email == actor or not connection.execute("SELECT 1 FROM business_memberships WHERE business_id=? AND email=? AND active=1", (int(business_id), target_email)).fetchone():
+            raise ValueError("Choose another active member of this business as the new owner.")
         connection.execute("INSERT INTO business_requests(business_id,request_type,requested_by,target_email,request_note,created_at) VALUES(?,?,?,?,?,?)", (int(business_id), request_type, actor, target_email, reason, datetime.now(timezone.utc).isoformat()))
     log_activity(actor, "business_admin_request", f"business:{business_id}", {"request_type": request_type, "target_email": target_email})
 

@@ -2,7 +2,7 @@ import streamlit as st
 
 from src.repository import account_profile, change_password, delete_dataset_version, list_dataset_versions, update_account_picture, update_display_name
 from src.state import ROLE_USER, active_name, current_business_id, current_business_permissions, current_role, display_name, signed_in_user
-from src.ui import page_header
+from src.ui import confirmation_key, finish_action, page_header, reset_confirmation
 
 page_header("Account Settings", "Manage your profile, password, and uploaded data.")
 email = signed_in_user()
@@ -12,48 +12,70 @@ with profile_tab:
     profile = account_profile(email)
     if profile.get("picture_path"):
         st.image(profile["picture_path"], width=112, caption="Your account picture")
+    name_action = f"account_name_{email}"
     with st.form("profile_form"):
         name = st.text_input("Display name", value=profile["display_name"] or display_name(), max_chars=80)
+        confirm_profile = st.checkbox("Are you sure you want to save this display name?", key=confirmation_key(name_action))
         save_profile = st.form_submit_button("Save name", type="primary")
     if save_profile:
         try:
-            update_display_name(email, name)
-            st.session_state["display_name"] = " ".join(name.strip().split())
-            st.success("Display name updated.")
+            if not confirm_profile:
+                st.warning("Confirm the new display name, then submit again.")
+            else:
+                update_display_name(email, name)
+                st.session_state["display_name"] = " ".join(name.strip().split())
+                reset_confirmation(name_action)
+                finish_action("Display name updated.")
+                st.rerun()
         except ValueError as error:
             st.error(str(error))
+    picture_action = f"account_picture_{email}"
     with st.form("account_picture_form"):
         picture = st.file_uploader("Account picture", type=["jpg", "jpeg", "png", "webp"], max_upload_size=5, key="account_picture_upload", help="JPG, PNG, or WebP; maximum 5 MB.")
+        confirm_picture = st.checkbox("Are you sure you want to save this account picture?", key=confirmation_key(picture_action))
         save_picture = st.form_submit_button("Save account picture")
     if save_picture:
         try:
             if picture is None:
                 st.error("Choose an image first.")
+            elif not confirm_picture:
+                st.warning("Confirm that you want to save this account picture, then submit again.")
             else:
                 update_account_picture(email, picture.getvalue())
-                st.success("Account picture updated.")
+                reset_confirmation(picture_action)
+                finish_action("Account picture updated.")
                 st.rerun()
         except ValueError as error:
             st.error(str(error))
-    if profile.get("picture_path") and st.button("Remove account picture", key="remove_account_picture"):
-        update_account_picture(email, None)
-        st.success("Account picture removed.")
-        st.rerun()
+    if profile.get("picture_path"):
+        remove_picture_action = f"remove_account_picture_{email}"
+        confirm_remove_picture = st.checkbox("Are you sure you want to remove your account picture?", key=confirmation_key(remove_picture_action))
+        if st.button("Remove account picture", disabled=not confirm_remove_picture, key="remove_account_picture"):
+            update_account_picture(email, None)
+            reset_confirmation(remove_picture_action)
+            finish_action("Account picture removed.")
+            st.rerun()
     st.caption(f"Account email: {email} · Role: {profile['role']}")
 
 with security_tab:
+    password_action = f"account_password_{email}"
     with st.form("password_form"):
         current = st.text_input("Current password", type="password")
         new = st.text_input("New password", type="password", help="Use at least 8 characters.")
         confirm = st.text_input("Confirm new password", type="password")
+        confirm_change = st.checkbox("Are you sure you want to change your password?", key=confirmation_key(password_action))
         change = st.form_submit_button("Change password", type="primary")
     if change:
-        if new != confirm:
+        if not confirm_change:
+            st.warning("Confirm that you want to change your password, then submit again.")
+        elif new != confirm:
             st.error("New passwords do not match.")
         else:
             try:
                 change_password(email, current, new)
-                st.success("Password changed. Your current session remains signed in.")
+                reset_confirmation(password_action)
+                finish_action("Password changed. Your current session remains signed in.")
+                st.rerun()
             except ValueError as error:
                 st.error(str(error))
 
@@ -76,15 +98,16 @@ with data_tab:
         selected_label = st.selectbox("Dataset version", list(choices), key="settings_dataset_version")
         selected = choices[selected_label]
         st.caption(f"SHA-256: {selected['checksum']}")
-        confirm_delete = st.checkbox("I understand this permanently deletes the selected uploaded data.", key="settings_confirm_delete") if permissions.get("modify") else False
+        confirm_delete = st.checkbox("Are you sure you want to permanently delete this uploaded version?", key=f"settings_confirm_delete_{selected['id']}_{selected['version']}") if permissions.get("modify") else False
         if permissions.get("modify") and st.button("Delete selected dataset version", type="primary", disabled=not confirm_delete, key="settings_delete_dataset"):
-            delete_dataset_version(email, selected["id"], selected["version"], business_id)
+            with st.spinner("Deleting the saved dataset version…"):
+                delete_dataset_version(email, selected["id"], selected["version"], business_id)
             if selected.get("is_active"):
                 st.session_state.pop("active_sales", None)
                 st.session_state.pop("active_dataset_name", None)
                 st.session_state.pop("active_inventory", None)
                 st.session_state.pop("active_inventory_name", None)
-            st.success("Uploaded dataset version deleted.")
+            finish_action("Uploaded dataset version deleted.")
             st.rerun()
         elif not permissions.get("modify"):
             st.caption("You need modify permission in this business to delete its dataset versions.")

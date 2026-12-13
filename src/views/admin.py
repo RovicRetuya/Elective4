@@ -14,7 +14,7 @@ from src.repository import (
     resolve_business_request, system_overview, update_system_version_lifecycle,
 )
 from src.state import ROLE_ADMIN, activate, activate_inventory, active_inventory, active_name, active_sales, current_role, signed_in_user, sign_out
-from src.ui import explainer, page_header
+from src.ui import confirmation_key, explainer, finish_action, page_header, reset_confirmation
 
 page_header("Admin workspace", "Operate users, system datasets, quality controls, model settings, and security in one place.")
 if current_role() != ROLE_ADMIN:
@@ -54,15 +54,21 @@ with accounts_tab:
     st.subheader("User and role management", anchor=False)
     st.caption("The single protected Admin account cannot be deactivated or demoted. All new accounts are normal Users.")
     with st.expander("Create a User account"):
+        create_user_action = "admin_create_user"
         with st.form("admin_create_user"):
             new_email = st.text_input("Email address", key="admin_new_user_email")
             new_password = st.text_input("Temporary password", type="password", key="admin_new_user_password")
+            confirm_user = st.checkbox("Are you sure you want to create this User account?", key=confirmation_key(create_user_action))
             create_user = st.form_submit_button("Create User")
         if create_user:
             try:
-                create_user_account(new_email, new_password, actor)
-                st.success("User account created.")
-                st.rerun()
+                if not confirm_user:
+                    st.warning("Confirm the new User account, then submit again.")
+                else:
+                    create_user_account(new_email, new_password, actor)
+                    reset_confirmation(create_user_action)
+                    finish_action("User account created.")
+                    st.rerun()
             except ValueError as error:
                 st.error(str(error))
     accounts = list_accounts()
@@ -74,22 +80,25 @@ with accounts_tab:
         col1, col2 = st.columns(2)
         with col1:
             role = st.selectbox("Role", ["User", "Admin"], index=0, key="admin_selected_role")
-            if st.button("Save role", key="admin_save_role"):
+            confirm_role = st.checkbox(f"Are you sure you want to assign the {role} role to {selected_email}?", key=f"admin_confirm_role_{selected_email}_{role}")
+            if st.button("Save role", disabled=not confirm_role, key="admin_save_role"):
                 try:
                     set_account_role(selected_email, role, actor)
                     if role == ROLE_ADMIN:
                         sign_out()
                         st.session_state["role_transfer_notice"] = "Administrator role transferred. Sign in again as a User account."
                         st.rerun()
-                    st.success("Role updated.")
+                    finish_action("Account role updated.")
                     st.rerun()
                 except ValueError as error:
                     st.error(str(error))
         with col2:
             action = "Deactivate account" if selected["active"] else "Reactivate account"
-            if st.button(action, key="admin_account_action"):
+            confirm_account_status = st.checkbox(f"Are you sure you want to {action.lower()} for {selected_email}?", key=f"admin_confirm_status_{selected_email}_{selected['active']}")
+            if st.button(action, disabled=not confirm_account_status, key="admin_account_action"):
                 set_account_active(selected_email, not bool(selected["active"]), actor)
-                st.success("Account status updated.")
+                status_text = "reactivated" if not selected["active"] else "deactivated"
+                finish_action(f"{selected_email} account {status_text}.")
                 st.rerun()
 
 with datasets_tab:
@@ -151,12 +160,13 @@ with datasets_tab:
                 st.json(quality)
                 st.metric("Data quality score", f"{quality['quality_score']:.1f}/100")
                 st.dataframe(cleaned.head(25), width="stretch", hide_index=True)
-                if st.button("Save as Needs Review", type="primary", key="admin_save_system_dataset"):
+                confirm_system_upload = st.checkbox("Are you sure you want to save this system dataset for review?", key=f"confirm_system_upload_{dataset_type}_{dataset_name}_{upload.name}")
+                if st.button("Save as Needs Review", type="primary", disabled=not confirm_system_upload, key="admin_save_system_dataset"):
                     if not dataset_name.strip():
                         st.error("Enter a dataset name.")
                     else:
                         saved = save_system_dataset_version(actor, dataset_name, dataset_type, upload.name, upload.getvalue(), cleaned, quality, user_guide)
-                        st.success(f"Saved version {saved['version']} as Needs Review. Review it below before approval.")
+                        finish_action(f"Saved version {saved['version']} as Needs Review. Review it below before approval.")
                         st.rerun()
     system_rows = list_system_datasets()
     if system_rows:
@@ -187,18 +197,33 @@ with datasets_tab:
         if validation.get("excluded_records"):
             st.download_button("Download excluded row report", pd.DataFrame(validation["excluded_records"]).to_csv(index=False).encode(), "excluded_rows.csv", "text/csv", key="admin_download_excluded")
         note = st.text_input("Review note", value=selected["review_note"], key="admin_review_note")
+        version_suffix = f"{selected['id']}_{selected['version']}"
+        approve_action = f"system_approve_{version_suffix}"
+        reject_action = f"system_reject_{version_suffix}"
+        activate_action = f"system_activate_{version_suffix}"
+        archive_action = f"system_archive_{version_suffix}"
+        restore_action = f"system_restore_{version_suffix}"
         action_cols = st.columns(4)
         with action_cols[0]:
-            if st.button("Approve", disabled=selected["lifecycle"] not in {"Needs Review", "Ready for Approval"}, key="admin_approve"):
-                update_system_version_lifecycle(actor, selected["id"], selected["version"], "Ready for Approval", note)
+            confirm_approve = st.checkbox("Are you sure you want to approve this version?", key=confirmation_key(approve_action))
+            if st.button("Approve", disabled=selected["lifecycle"] not in {"Needs Review", "Ready for Approval"} or not confirm_approve, key="admin_approve"):
+                with st.spinner("Approving the system dataset version…"):
+                    update_system_version_lifecycle(actor, selected["id"], selected["version"], "Ready for Approval", note)
+                reset_confirmation(approve_action)
+                finish_action("System dataset version approved for activation.")
                 st.rerun()
         with action_cols[1]:
-            if st.button("Reject", disabled=selected["lifecycle"] in {"Active", "Archived"}, key="admin_reject"):
-                update_system_version_lifecycle(actor, selected["id"], selected["version"], "Validation Failed", note)
+            confirm_reject = st.checkbox("Are you sure you want to reject this version?", key=confirmation_key(reject_action))
+            if st.button("Reject", disabled=selected["lifecycle"] in {"Active", "Archived"} or not confirm_reject, key="admin_reject"):
+                with st.spinner("Recording validation rejection…"):
+                    update_system_version_lifecycle(actor, selected["id"], selected["version"], "Validation Failed", note)
+                reset_confirmation(reject_action)
+                finish_action("System dataset version rejected.")
                 st.rerun()
         with action_cols[2]:
             can_activate = selected["lifecycle"] == "Ready for Approval" and bool(selected["cleaned_path"])
-            if st.button("Activate", disabled=not can_activate, key="admin_activate"):
+            confirm_activate = st.checkbox("Are you sure you want to make this version active system-wide?", key=confirmation_key(activate_action))
+            if st.button("Activate", disabled=not can_activate or not confirm_activate, key="admin_activate"):
                 cleaned = pd.read_csv(selected["cleaned_path"])
                 if selected["dataset_type"] == "SALES":
                     cleaned["sales_date"] = pd.to_datetime(cleaned["sales_date"], errors="coerce")
@@ -210,19 +235,27 @@ with datasets_tab:
                 else:
                     activate_inventory(cleaned, f"System: {selected['name']} v{selected['version']}")
                 update_system_version_lifecycle(actor, selected["id"], selected["version"], "Active", note)
+                reset_confirmation(activate_action)
+                finish_action("System dataset version activated.")
                 st.rerun()
         with action_cols[3]:
-            if st.button("Archive", disabled=selected["lifecycle"] == "Archived", key="admin_archive"):
+            confirm_archive = st.checkbox("Are you sure you want to archive this version?", key=confirmation_key(archive_action))
+            if st.button("Archive", disabled=selected["lifecycle"] == "Archived" or not confirm_archive, key="admin_archive"):
                 update_system_version_lifecycle(actor, selected["id"], selected["version"], "Archived", note)
+                reset_confirmation(archive_action)
                 if active_name() == f"System: {selected['name']} v{selected['version']}":
                     st.session_state.pop("active_sales", None)
                     st.session_state.pop("active_dataset_name", None)
                     st.session_state.pop("active_inventory", None)
                     st.session_state.pop("active_inventory_name", None)
+                finish_action("System dataset version archived.")
                 st.rerun()
         if selected["lifecycle"] == "Archived":
-            if st.button("Restore to approval review", key="admin_restore_dataset_version"):
+            confirm_restore = st.checkbox("Are you sure you want to restore this archived version to review?", key=confirmation_key(restore_action))
+            if st.button("Restore to approval review", disabled=not confirm_restore, key="admin_restore_dataset_version"):
                 update_system_version_lifecycle(actor, selected["id"], selected["version"], "Needs Review", note)
+                reset_confirmation(restore_action)
+                finish_action("System dataset version restored to review.")
                 st.rerun()
 
 with businesses_tab:
@@ -252,20 +285,25 @@ with businesses_tab:
             confirm_delete = st.checkbox("Confirm permanent removal of this business's uploaded data and member access.", key="admin_business_delete_confirm")
             approve_disabled = not confirm_delete
         else:
-            approve_disabled = False
+            confirm_transfer = st.checkbox(f"Are you sure you want to transfer this business to {request['target_email']}?", key=f"admin_business_transfer_confirm_{request['id']}")
+            approve_disabled = not confirm_transfer
+        confirm_decision = st.checkbox("Are you sure you want to record this Admin decision?", key=f"admin_business_decision_confirm_{request['id']}")
+        approve_disabled = approve_disabled or not confirm_decision
         approve_col, reject_col = st.columns(2)
         with approve_col:
             if st.button("Approve request", type="primary", disabled=approve_disabled, key="admin_business_request_approve"):
                 try:
-                    resolve_business_request(actor, request["id"], True, review_note)
-                    st.success("Business request approved.")
+                    with st.spinner("Applying the approved business request…"):
+                        resolve_business_request(actor, request["id"], True, review_note)
+                    finish_action("Business request approved.")
                     st.rerun()
                 except ValueError as error:
                     st.error(str(error))
         with reject_col:
-            if st.button("Reject request", key="admin_business_request_reject"):
-                resolve_business_request(actor, request["id"], False, review_note)
-                st.success("Business request rejected.")
+            if st.button("Reject request", disabled=not confirm_decision, key="admin_business_request_reject"):
+                with st.spinner("Recording the Admin decision…"):
+                    resolve_business_request(actor, request["id"], False, review_note)
+                finish_action("Business request rejected.")
                 st.rerun()
     elif not requests:
         st.caption("No deletion or ownership transfer requests have been submitted.")
@@ -273,6 +311,7 @@ with businesses_tab:
 with config_tab:
     st.subheader("Cleaning and model configuration", anchor=False)
     config = get_model_configurations()
+    config_action = "admin_system_configuration"
     with st.form("admin_model_configuration"):
         st.markdown("**Apriori bundle rules**")
         c1, c2, c3, c4 = st.columns(4)
@@ -295,14 +334,19 @@ with config_tab:
         date_policy = st.selectbox("Date handling", date_options, index=date_options.index(saved_date_policy) if saved_date_policy in date_options else 0)
         compatibility_attributes = st.multiselect("Technical attributes to compare", ["connector_type", "voltage", "operating_system", "device_type", "compatibility_model"], default=config["compatibility"].get("attributes", ["connector_type", "voltage", "operating_system"]), format_func=lambda field: field.replace("_", " ").title())
         missing_specs = st.checkbox("Require all technical attributes for compatibility", value=bool(config["compatibility"]["require_all_known"]))
+        confirm_config = st.checkbox("Are you sure you want to save these system defaults?", key=confirmation_key(config_action))
         save_config = st.form_submit_button("Save configuration", type="primary")
     if save_config:
-        save_model_configuration(actor, "apriori", {"min_support": min_support, "min_confidence": min_confidence, "min_lift": min_lift, "max_itemset_length": max_itemset})
-        save_model_configuration(actor, "kmeans", {"clusters": clusters, "seed": seed})
-        save_model_configuration(actor, "dbscan", {"eps": eps, "min_samples": min_samples})
-        save_model_configuration(actor, "cleaning", {"duplicate_policy": duplicate_policy, "financial_policy": financial_policy, "date_policy": date_policy, "required_fields": additional_required})
-        save_model_configuration(actor, "compatibility", {"match_case_sensitive": False, "require_all_known": missing_specs, "attributes": compatibility_attributes})
-        st.success("Configuration saved and logged.")
+        if not confirm_config:
+            st.warning("Confirm that you want to save these system defaults, then submit again.")
+        else:
+            save_model_configuration(actor, "apriori", {"min_support": min_support, "min_confidence": min_confidence, "min_lift": min_lift, "max_itemset_length": max_itemset})
+            save_model_configuration(actor, "kmeans", {"clusters": clusters, "seed": seed})
+            save_model_configuration(actor, "dbscan", {"eps": eps, "min_samples": min_samples})
+            save_model_configuration(actor, "cleaning", {"duplicate_policy": duplicate_policy, "financial_policy": financial_policy, "date_policy": date_policy, "required_fields": additional_required})
+            save_model_configuration(actor, "compatibility", {"match_case_sensitive": False, "require_all_known": missing_specs, "attributes": compatibility_attributes})
+            reset_confirmation(config_action)
+            st.success("Configuration saved and logged.")
     st.subheader("Compatibility rules", anchor=False)
     rules = list_all_compatibility_rules()
     st.dataframe(rules if rules else [{"status": "No user-defined compatibility rules"}], width="stretch", hide_index=True)
