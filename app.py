@@ -32,8 +32,6 @@ if not is_authenticated():
                         st.rerun()
                     st.error("Email, password, or account status is incorrect.")
             st.caption("New here? Create a User account in the next tab. The Admin account is managed separately.")
-            with st.expander("Local demo administrator access"):
-                st.caption("Email: admin@baisket.local · Password: Admin123!")
         with sign_up:
             with st.form("signup_form"):
                 new_email = st.text_input("Email", placeholder="owner@yourbusiness.com", autocomplete="email")
@@ -71,6 +69,7 @@ else:
     pages = [
         st.Page("src/views/sales.py", title="Sales Overview", icon=":material/dashboard:", default=has_active_business),
         st.Page("src/views/products.py", title="Product Analysis", icon=":material/analytics:"),
+        st.Page("src/views/clustering.py", title="Clustering", icon=":material/scatter_plot:"),
         st.Page("src/views/basket.py", title="Basket Analysis", icon=":material/hub:"),
         st.Page("src/views/reports.py", title="Reports", icon=":material/description:"),
         st.Page("src/views/guide.py", title="Guide", icon=":material/menu_book:"),
@@ -100,7 +99,7 @@ with st.sidebar:
         ]
     else:
         groups = [
-            ("ANALYTICS", ["Sales Overview", "Product Analysis", "Basket Analysis", "Reports"]),
+            ("ANALYTICS", ["Sales Overview", "Product Analysis", "Clustering", "Basket Analysis", "Reports"]),
             ("WORKSPACE", ["Guide", "Businesses", "Sales Data", "Inventory"]),
         ]
     for group_index, (label, titles) in enumerate(groups):

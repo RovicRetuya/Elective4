@@ -5,6 +5,7 @@ import streamlit as st
 from src.analytics import FIELDS, REQUIRED, detect_columns, prepare_sales, product_match_report
 from src.repository import activate_business_dataset, get_model_configurations, list_dataset_versions, list_user_dataset_guides, log_activity, save_dataset_version
 from src.state import ROLE_ADMIN, SAMPLE_NAME, activate, active_inventory, active_name, current_business_id, current_business_permissions, current_role, signed_in_user, use_sample
+from src.system_dataset_ui import render_admin_dataset
 from src.ui import page_header
 
 NOT_MAPPED = "— Not mapped —"
@@ -12,7 +13,7 @@ MAX_UPLOAD_MB = 100
 is_admin = current_role() == ROLE_ADMIN
 page_header("Sales Data", "Upload historical sales data for the workspace and improve product bundling." if is_admin else "Upload your sales history for personalized product bundling.")
 if is_admin:
-    st.info("Admin-owned sales datasets are managed in Admin Overview → System datasets.")
+    render_admin_dataset("SALES")
     st.stop()
 business_id = current_business_id()
 permissions = current_business_permissions()

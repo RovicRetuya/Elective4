@@ -11,7 +11,14 @@ from src.state import ROLE_USER, active_sales, current_role, recall, remember, s
 from src.theme import CATEGORICAL, MUTED
 from src.ui import COUNT, PESO, chart, finish_action, page_header
 
-page_header("Product Clustering", "Products grouped by how they sell: volume, revenue, order frequency, price, and recency.")
+is_user = current_role() == ROLE_USER
+page_header(
+    "Product Clustering",
+    "See which products sell in similar ways and explore each group." if is_user
+    else "Products grouped by how they sell: volume, revenue, order frequency, price, and recency.",
+)
+if is_user:
+    st.info("K-means groups products by sales patterns. Choose how many groups to show, then compare their sales and the products in each group. Group numbers are labels, not rankings.")
 
 
 def _reset_clustering_preferences(owner: str, scope: str) -> None:
@@ -25,30 +32,42 @@ def _reset_clustering_preferences(owner: str, scope: str) -> None:
 sales = active_sales()
 n_products = len(product_table(sales))
 if n_products < 3:
-    st.info("Clustering needs at least three distinct products. Upload a dataset with more products.")
+    st.info("Upload sales data with at least three different products to see product groups." if is_user
+            else "Clustering needs at least three distinct products. Upload a dataset with more products.")
     st.stop()
 
 upper = max_clusters(n_products)
 cluster_defaults = get_model_configurations()
 owner = signed_in_user()
 scope = owner or "guest"
-personal_preferences = get_user_model_preferences(owner) if current_role() == ROLE_USER else {"kmeans": {}, "dbscan": {}}
+personal_preferences = get_user_model_preferences(owner) if is_user else {"kmeans": {}, "dbscan": {}}
 kmeans_preferences = personal_preferences["kmeans"]
 dbscan_preferences = personal_preferences["dbscan"]
 with st.container(key="panel_cluster_settings"):
-    algorithm = st.selectbox("Algorithm", ["K-means", "DBSCAN"], key=f"cluster_algorithm_{scope}")
+    algorithm = st.selectbox("Grouping method" if is_user else "Algorithm", ["K-means", "DBSCAN"],
+                             key=f"cluster_algorithm_{scope}",
+                             help="K-means makes a set number of groups. DBSCAN finds dense groups and may leave some products ungrouped." if is_user else None)
     if algorithm == "K-means":
         configured_k = int(kmeans_preferences.get("clusters", cluster_defaults["kmeans"]["clusters"]))
         default_k = min(recall(f"kmeans_k_{scope}", configured_k), upper)
         if upper > 2:
-            k = st.slider("Number of clusters (k)", 2, upper, default_k, key=f"cluster_k_{scope}")
+            k = st.slider("Number of product groups (k)" if is_user else "Number of clusters (k)",
+                          2, upper, default_k, key=f"cluster_k_{scope}",
+                          help="Try a few group counts and compare the products in each group." if is_user else None)
         else:
             k = 2
             st.caption("Only k = 2 is possible with three products.")
-        seed = st.number_input("Random seed", 0, 999999, int(kmeans_preferences.get("seed", cluster_defaults["kmeans"]["seed"])), key=f"cluster_seed_{scope}")
+        if is_user:
+            with st.expander("Advanced K-means setting"):
+                seed = st.number_input("Random seed", 0, 999999, int(kmeans_preferences.get("seed", cluster_defaults["kmeans"]["seed"])), key=f"cluster_seed_{scope}",
+                                       help="Keeps the grouping repeatable. You can leave this at its default value.")
+        else:
+            seed = st.number_input("Random seed", 0, 999999, int(kmeans_preferences.get("seed", cluster_defaults["kmeans"]["seed"])), key=f"cluster_seed_{scope}")
         remember(f"kmeans_k_{scope}", k)
         params = {"n_clusters": k, "seed": int(seed)}
     else:
+        if is_user:
+            st.caption("DBSCAN finds products with similar nearby sales patterns. Products that do not fit a group appear as outliers.")
         left, right = st.columns(2)
         with left:
             eps_default = float(dbscan_preferences.get("eps", cluster_defaults["dbscan"]["eps"]))
@@ -59,7 +78,7 @@ with st.container(key="panel_cluster_settings"):
             min_samples = st.slider("Minimum samples", 2, 8, min(max(recall(f"cluster_min_samples_{scope}", min_samples_default), 2), 8), key=f"cluster_min_samples_{scope}",
                                     help="Neighbors a product needs to form the core of a cluster.")
         params = {"eps": eps, "min_samples": min_samples}
-    if current_role() == ROLE_USER:
+    if is_user:
         cluster_confirmation = str((algorithm, params))
         cluster_confirmation_id = hashlib.sha256(cluster_confirmation.encode()).hexdigest()[:12]
         confirm_cluster = st.checkbox("Are you sure you want to save these as your defaults?", key=f"confirm_cluster_{scope}_{cluster_confirmation_id}")
@@ -83,22 +102,26 @@ except ValueError as error:
 found = members.loc[members["cluster_id"].ne(-1), "cluster_id"].nunique()
 with st.container(horizontal=True, gap="medium"):
     st.metric("Products analyzed", f"{len(members):,}", border=True, width=200)
-    st.metric("Clusters found", found, border=True, width=200)
+    st.metric("Groups found" if is_user else "Clusters found", found, border=True, width=200)
     if algorithm == "DBSCAN":
-        st.metric("Noise / outliers", int(members["cluster_id"].eq(-1).sum()), border=True, width=200)
+        st.metric("Ungrouped products" if is_user else "Noise / outliers", int(members["cluster_id"].eq(-1).sum()), border=True, width=200)
+if is_user:
+    st.caption("Products in the same group have similar sales patterns. Compare the summaries below to understand what each group means for your shop.")
+with st.expander("Grouping quality (advanced)") if is_user else st.container():
     if "silhouette" in scores:
         st.metric("Silhouette score", f"{scores['silhouette']:.3f}", border=True, width=200,
                   help="From −1 to 1. Higher means tighter, better-separated clusters.")
         st.metric("Davies–Bouldin index", f"{scores['davies_bouldin']:.3f}", border=True, width=200,
                   help="0 or more. Lower means better-separated clusters.")
-if "silhouette" not in scores:
-    st.info("Validity scores need at least two clusters (excluding noise). Try other settings.")
+    else:
+        st.info("Quality scores need at least two groups. Try other settings." if is_user
+                else "Validity scores need at least two clusters (excluding noise). Try other settings.")
 if "days_since_sale" not in scores["features"]:
     st.caption("Recency was not used because the dataset has no sales dates.")
 st.caption("Cluster numbers are algorithm outputs and do not rank products. "
            "Review the profiles below to name each group (for example, top sellers or slow movers).")
 
-st.header("Cluster map")
+st.header("Product group map" if is_user else "Cluster map")
 order = sorted(members["cluster"].unique(), key=lambda c: (c == NOISE_LABEL, c))
 colors = {c: (MUTED if c == NOISE_LABEL else CATEGORICAL[i % len(CATEGORICAL)]) for i, c in enumerate(order)}
 members["bubble"] = members["orders"] + members["orders"].max() * 0.3  # keep small products visible
@@ -112,7 +135,9 @@ fig.update_yaxes(tickprefix="₱", tickformat=",.0f")
 chart(fig)
 st.caption("Bubble size shows how many orders include the product.")
 
-st.header("Cluster profiles")
+st.header("Group summaries" if is_user else "Cluster profiles")
+if is_user:
+    st.caption("Compare average sales, revenue, and orders to spot stronger sellers and slower movers.")
 st.dataframe(
     profiles.drop(columns="cluster_id").rename(columns={
         "cluster": "Cluster", "products": "Products", "avg_units": "Avg. units", "avg_revenue": "Avg. revenue",
@@ -123,8 +148,8 @@ st.dataframe(
     hide_index=True, width="stretch",
 )
 
-st.header("Member products")
-chosen = st.selectbox("Cluster", order, key="cluster_selection", width=300)
+st.header("Products in each group" if is_user else "Member products")
+chosen = st.selectbox("Choose a group" if is_user else "Cluster", order, key="cluster_selection", width=300)
 st.dataframe(
     members[members["cluster"].eq(chosen)][["product_name", "category", "units", "revenue", "orders"]].rename(columns={
         "product_name": "Product", "category": "Category", "units": "Units sold",
@@ -134,9 +159,9 @@ st.dataframe(
 )
 
 if algorithm == "K-means" and upper > 2:
-    st.header("Choosing k")
-    st.caption("Look for the k where inertia stops dropping sharply (the elbow). A higher silhouette score "
-               "supports the same choice. The dashed line marks the k you selected.")
+    st.header("Choosing the number of groups" if is_user else "Choosing k")
+    st.caption("Try different group counts above. On this chart, look for a point where the blue line starts to flatten. The dashed line shows your current choice." if is_user
+               else "Look for the k where inertia stops dropping sharply (the elbow). A higher silhouette score supports the same choice. The dashed line marks the k you selected.")
     elbow = elbow_table(sales, seed=int(params["seed"]))
     elbow_fig = make_subplots(specs=[[{"secondary_y": True}]])
     elbow_fig.add_trace(go.Scatter(x=elbow["k"], y=elbow["inertia"], name="Inertia", mode="lines+markers",
@@ -151,6 +176,7 @@ if algorithm == "K-means" and upper > 2:
     elbow_fig.update_yaxes(title="Silhouette", secondary_y=True, showgrid=False)
     chart(elbow_fig)
 
-with st.expander("Features used"):
+with st.expander("How products are grouped" if is_user else "Features used"):
     st.write(", ".join(CLUSTER_FEATURES[f] for f in scores["features"])
-             + ". Features are standardized (z-scores) before clustering.")
+             + (". These measures are adjusted to a common scale before grouping." if is_user
+                else ". Features are standardized (z-scores) before clustering."))

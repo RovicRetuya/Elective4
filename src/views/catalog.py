@@ -8,11 +8,12 @@ import streamlit as st
 from src.analytics import INVENTORY_ALIASES, compatibility_check, detect_inventory_columns, prepare_inventory
 from src.repository import activate_business_dataset, get_model_configurations, list_compatibility_rules, list_dataset_versions, log_activity, save_compatibility_rule, save_dataset_version
 from src.state import ROLE_ADMIN, active_inventory, active_sales, activate_inventory, current_business_id, current_business_permissions, current_role, signed_in_user
+from src.system_dataset_ui import render_admin_dataset
 from src.ui import finish_action, page_header
 
 page_header("Inventory", "Inspect product, price, stock, and supplied technical attributes.")
 if current_role() == ROLE_ADMIN:
-    st.info("Admin-owned inventory datasets are managed in Admin Overview > System datasets.")
+    render_admin_dataset("INVENTORY")
     st.stop()
 business_id = current_business_id()
 permissions = current_business_permissions()
