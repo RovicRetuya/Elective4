@@ -69,7 +69,7 @@ else:
     pages = [
         st.Page("src/views/sales.py", title="Sales Overview", icon=":material/dashboard:", default=has_active_business),
         st.Page("src/views/products.py", title="Product Analysis", icon=":material/analytics:"),
-        st.Page("src/views/clustering.py", title="Clustering", icon=":material/scatter_plot:"),
+        st.Page("src/views/clustering.py", title="Product Groups", icon=":material/scatter_plot:"),
         st.Page("src/views/basket.py", title="Basket Analysis", icon=":material/hub:"),
         st.Page("src/views/reports.py", title="Reports", icon=":material/description:"),
         st.Page("src/views/guide.py", title="Guide", icon=":material/menu_book:"),
@@ -99,7 +99,7 @@ with st.sidebar:
         ]
     else:
         groups = [
-            ("ANALYTICS", ["Sales Overview", "Product Analysis", "Clustering", "Basket Analysis", "Reports"]),
+            ("ANALYTICS", ["Sales Overview", "Product Analysis", "Product Groups", "Basket Analysis", "Reports"]),
             ("WORKSPACE", ["Guide", "Businesses", "Sales Data", "Inventory"]),
         ]
     for group_index, (label, titles) in enumerate(groups):

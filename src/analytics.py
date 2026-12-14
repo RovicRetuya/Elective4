@@ -512,6 +512,52 @@ def cluster_products(sales, algorithm="K-means", n_clusters=3, eps=1.0, min_samp
     return members, profiles, scores
 
 
+def describe_product_groups(members: pd.DataFrame, profiles: pd.DataFrame) -> dict[str, dict]:
+    """Summarize each cluster against the average product in plain language."""
+    typical_orders = members["orders"].mean()
+    typical_revenue = members["revenue"].mean()
+    total_revenue = members["revenue"].sum()
+
+    def level(value: float, typical: float) -> str:
+        if typical > 0 and value > typical * 1.2:
+            return "higher"
+        if typical > 0 and value < typical * 0.8:
+            return "lower"
+        return "similar"
+
+    order_text = {"higher": "bought more often", "lower": "bought less often", "similar": "bought about as often"}
+    revenue_text = {"higher": "brought in more money from sales", "lower": "brought in less money from sales",
+                    "similar": "brought in about as much money from sales"}
+    next_steps = {
+        ("higher", "higher"): ("Check whether customers buy these products with other items before trying a bundle.", "basket"),
+        ("lower", "lower"): ("Review the individual products to see which ones may need attention.", "products"),
+        ("higher", "lower"): ("Check what customers buy alongside these frequent purchases.", "basket"),
+        ("lower", "higher"): ("Review which products in this group contribute the most sales money.", "products"),
+    }
+
+    summaries = {}
+    for row in profiles.itertuples():
+        group_members = members.loc[members["cluster"].eq(row.cluster)]
+        examples = (group_members.sort_values(["revenue", "product_name"], ascending=[False, True])
+                    ["product_name"].head(3).tolist())
+        if row.cluster_id == -1:
+            description = "These products did not closely match a group with the current settings. Review them individually."
+            next_step, next_page = ("Review these products one by one before drawing conclusions.", "products")
+        else:
+            orders = level(row.avg_orders, typical_orders)
+            revenue = level(row.avg_revenue, typical_revenue)
+            description = (f"Compared with the average product in your data, these were {order_text[orders]} "
+                           f"and {revenue_text[revenue]}.")
+            next_step, next_page = next_steps.get(
+                (orders, revenue), ("Review the individual products to understand their sales.", "products"))
+        summaries[row.cluster] = {"description": description, "next_step": next_step,
+                                  "next_page": next_page, "examples": examples, "products": int(row.products),
+                                  "revenue_share": float(group_members["revenue"].sum() / total_revenue) if total_revenue else 0.0,
+                                  "avg_orders": float(group_members["orders"].mean()),
+                                  "last_sale": group_members["last_sale"].max()}
+    return summaries
+
+
 def elbow_table(sales: pd.DataFrame, k_values=None, seed: int = 42) -> pd.DataFrame:
     """Inertia and silhouette score for each K-means cluster count (elbow method)."""
     table, scaled, _ = clustering_features(sales)
